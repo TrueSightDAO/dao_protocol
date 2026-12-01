@@ -534,17 +534,31 @@ def ledger_name(value: str) -> None:
 # QR code validators
 # ---------------------------------------------------------------------------
 
+# Two live QR conventions must both validate:
+#   YYYYFARM_YYYYMMDD_SEQ       e.g. 2024OSCAR_20260121_32   (original)
+#   YYYYFARM_CC_YYYYMMDD_SEQ    e.g. 2024OSCAR_CC_20260620_2  (product-type suffix)
+#   YYYY_YYYYMMDD_SEQ           e.g. 2025_20261025_8         (no farm token)
+# The farm segment is therefore OPTIONAL. It was previously required, which
+# rejected every code from the no-farm-token batch convention outright and made
+# report_sales.py unable to submit a sale for those bars at all (--item and
+# --attr both route through this same validator, so there was no bypass).
 _QR_CODE_PATTERN = re.compile(
-    r"^\d{4}[A-Z]+(?:_[A-Z]+)*_\d{8}_\d+$"
+    r"^\d{4}(?:[A-Z]+(?:_[A-Z]+)*)?_\d{8}_\d+$"
 )
 
 
 def qr_code_format(value: str) -> None:
     """Reject QR codes that don't match the expected pattern.
 
-    Expected format: YYYYFARM_YYYYMMDD_SEQ (e.g. 2024OSCAR_20260121_32).
+    Accepted forms (the farm segment is optional):
+
+        YYYYFARM_YYYYMMDD_SEQ      2024OSCAR_20260121_32
+        YYYYFARM_CC_YYYYMMDD_SEQ   2024OSCAR_CC_20260620_2
+        YYYY_YYYYMMDD_SEQ          2025_20261025_8
+
     This is a lightweight format check; existence is verified server-side
-    by the receiving GAS.
+    by the receiving GAS. Keep it permissive -- a shape check that is stricter
+    than the batch generator silently blocks real sales.
     """
     raw = str(value or "").strip()
     if not raw:
@@ -553,5 +567,5 @@ def qr_code_format(value: str) -> None:
         return
     raise ValueError(
         f"QR code {raw!r} does not match expected format "
-        f"(e.g. 2024OSCAR_20260121_32)."
+        f"(e.g. 2024OSCAR_20260121_32 or 2025_20261025_8)."
     )
