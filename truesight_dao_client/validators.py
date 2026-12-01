@@ -58,6 +58,7 @@ import functools
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -542,30 +543,86 @@ def ledger_name(value: str) -> None:
 # rejected every code from the no-farm-token batch convention outright and made
 # report_sales.py unable to submit a sale for those bars at all (--item and
 # --attr both route through this same validator, so there was no bypass).
-_QR_CODE_PATTERN = re.compile(
-    r"^\d{4}(?:[A-Z]+(?:_[A-Z]+)*)?_\d{8}_\d+$"
-)
+# QR code families are OPAQUE ids, not a grammar. Live families include
+# 2024OSCAR_20260121_32, 2024PAULO_20251036 (the date IS the sequence, no
+# trailing _N), PLEDGE_2026*, LA_CC_*, DTS_*, MORRO_BAY_*, SFTF_* ... A regex
+# "format" check therefore rejects valid codes and blocks legitimate events.
+#
+# Any regex here will be wrong for some family: each one we whitelisted only
+# deferred the breakage to the next batch convention. The only cheap,
+# authoritative test of "is this a real QR code" is the registry itself, so we
+# ask it. If the registry is unreachable we degrade to allow (same convention
+# as manager_name / inventory_item / ledger_name above) and let the receiving
+# GAS be the strict gate.
+_QR_LOOKUP_URL = "https://edgar.truesight.me/qr-code-check"
 
 
-def qr_code_format(value: str) -> None:
-    """Reject QR codes that don't match the expected pattern.
+def set_qr_lookup_url(url: str) -> None:
+    """Point the QR registry validator at a different endpoint (tests)."""
+    global _QR_LOOKUP_URL
+    _QR_LOOKUP_URL = url
+    _fetch_qr_registry.cache_clear()
 
-    Accepted forms (the farm segment is optional):
 
-        YYYYFARM_YYYYMMDD_SEQ      2024OSCAR_20260121_32
-        YYYYFARM_CC_YYYYMMDD_SEQ   2024OSCAR_CC_20260620_2
-        YYYY_YYYYMMDD_SEQ          2025_20261025_8
+@functools.lru_cache(maxsize=4096)
+def _fetch_qr_registry(qr_code: str) -> dict:
+    """Fetch one QR code's registry record. Cached per process.
 
-    This is a lightweight format check; existence is verified server-side
-    by the receiving GAS. Keep it permissive -- a shape check that is stricter
-    than the batch generator silently blocks real sales.
+    Returns the parsed record on success, ``{}`` on any transport/parse
+    failure (meaning "registry unavailable, unknown").
+    """
+    try:
+        url = (
+            f"{_QR_LOOKUP_URL}?qr_code="
+            f"{urllib.parse.quote(qr_code, safe='')}&format=json"
+        )
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            payload = json.load(resp)
+        return payload if isinstance(payload, dict) else {}
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return {}
+
+
+# Cheap structural sanity only: catches empty / whitespace / control chars /
+# accidental multi-value strings. Deliberately says nothing about families.
+_QR_CODE_UNSAFE = re.compile(r"[\x00-\x1f\x7f\s]")
+
+
+def qr_code_registered(value: str) -> None:
+    """Reject QR codes that are not present in the QR code registry.
+
+    Replaces the old ``_QR_CODE_PATTERN`` grammar check, which was fragile: it
+    rejected the entire ``2024PAULO_2025103x`` family (valid codes whose date
+    doubles as the sequence) and blocked a real paid sale.
+
+    Behaviour:
+      * empty / whitespace / control chars  -> ValueError
+      * registry unreachable                -> allow (GAS is the strict gate)
+      * registry says not found             -> ValueError
+      * registry returns a record           -> allow (status checks are the
+        receiving workflow's job, not the CLI's)
     """
     raw = str(value or "").strip()
     if not raw:
         raise ValueError("QR code cannot be empty")
-    if _QR_CODE_PATTERN.match(raw):
-        return
-    raise ValueError(
-        f"QR code {raw!r} does not match expected format "
-        f"(e.g. 2024OSCAR_20260121_32 or 2025_20261025_8)."
-    )
+    if _QR_CODE_UNSAFE.search(raw):
+        raise ValueError(
+            f"QR code {raw!r} contains whitespace or control characters."
+        )
+    if len(raw) > 128:
+        raise ValueError(f"QR code {raw!r} is implausibly long ({len(raw)} chars).")
+
+    record = _fetch_qr_registry(raw)
+    if not record:
+        return  # registry unreachable or empty response -> let GAS decide
+    if str(record.get("error") or "").strip():
+        raise ValueError(
+            f"QR code {raw!r} is not in the QR code registry "
+            f"({record.get('error')})."
+        )
+
+
+# Public name kept for backwards compatibility with existing callers.
+def qr_code_format(value: str) -> None:
+    """Alias of :func:`qr_code_registered` (registry-backed, family-agnostic)."""
+    qr_code_registered(value)
