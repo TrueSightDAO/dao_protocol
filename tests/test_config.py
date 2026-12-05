@@ -71,3 +71,29 @@ def test_falls_back_to_legacy_path_when_nothing_exists(tmp_path):
     # so the eventual error is actionable rather than empty.
     s = Settings(google_creds_dir=str(tmp_path))
     assert s.google_sa_json == f"{config._LEGACY_CREDS_DIR}/edgar_dapp_listener_key.json"
+
+
+# Captured at MODULE IMPORT, i.e. before the autouse fixture above replaces
+# ``_BUILTIN_CREDS_DIRS`` with ``()``. Asserting on the live attribute inside a
+# test would only ever observe the fixture's stub, not the shipped default.
+_REAL_BUILTIN_CREDS_DIRS = config._BUILTIN_CREDS_DIRS
+
+
+def test_builtin_dirs_include_the_projects_own_config_google():
+    """The repo's own ``config/google`` must be a built-in probe dir, and first.
+
+    Regression for 2026-12-05: /qr-code-check publicly answered HTTP 200 with a
+    raw ``/home/ubuntu/sentiment_importer/config/<key>.json`` path. The keys
+    were present under ``<repo>/config/google`` the whole time; resolution only
+    worked because the box .env happened to set
+    DAO_PROTOCOL_GOOGLE_CREDS_DIR. A deploy without that line must still find
+    its own keys, so the project dir is a builtin -- and probed first, so it
+    wins over another host's leftovers.
+    """
+    assert config._PROJECT_CREDS_DIR in _REAL_BUILTIN_CREDS_DIRS
+    assert _REAL_BUILTIN_CREDS_DIRS[0] == config._PROJECT_CREDS_DIR
+    assert config._PROJECT_CREDS_DIR.endswith("/config/google")
+    # Derived from this file's location, not hardcoded to one host.
+    assert "/home/ubuntu/dao_protocol" in config._PROJECT_CREDS_DIR
+    # The legacy Edgar-box dir must still survive as a final fallback.
+    assert config._LEGACY_CREDS_DIR in _REAL_BUILTIN_CREDS_DIRS
