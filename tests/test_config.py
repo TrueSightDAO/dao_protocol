@@ -45,7 +45,14 @@ def test_resolves_from_google_creds_dir(tmp_path):
 def test_resolves_from_google_creds_dir_env(tmp_path, monkeypatch):
     _write_keys(tmp_path)
     monkeypatch.setenv("GOOGLE_CREDS_DIR", str(tmp_path))
-    s = Settings()
+    # Isolate from .env: DAO_PROTOCOL_GOOGLE_CREDS_DIR takes precedence over the
+    # bare GOOGLE_CREDS_DIR set above, so a real .env on the host shadows this
+    # assertion. The test passed only while the configured creds directory did
+    # not exist yet -- it was asserting the absence of a misconfiguration, and
+    # started failing once keys were actually provisioned. Behaviour is correct;
+    # the test was environment-dependent.
+    monkeypatch.delenv("DAO_PROTOCOL_GOOGLE_CREDS_DIR", raising=False)
+    s = Settings(_env_file=None)
     assert s.google_sa_json == str(tmp_path / "edgar_dapp_listener_key.json")
 
 
