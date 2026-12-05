@@ -53,6 +53,11 @@ def _absolute_image(image: object, base_url: str) -> str:
         return ""
     url = str(image)
     if not url.startswith(("http://", "https://")):
+        # A non-http scheme (`javascript:`, `data:`, `ftp:`) carries a ":" before any
+        # "/". Drop it: prefixing turned `javascript:alert(1)` into a plausible-looking
+        # https URL instead of discarding it, so "invalid image" silently became an image.
+        if ":" in url.split("/", 1)[0]:
+            return ""
         url = base_url + (url if url.startswith("/") else "/" + url)
     if url.startswith("http://"):
         url = "https://" + url[len("http://") :]
