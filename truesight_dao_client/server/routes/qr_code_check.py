@@ -110,6 +110,22 @@ async def index(request: Request) -> object:
         }, status_code=400)
 
     result = qr_code_lookup.lookup(qr_code)
+
+    # Infrastructure failure (bad/missing credentials, Sheets outage): answer
+    # 5xx. Returning 200 here made a broken key indistinguishable from "code
+    # not registered" -- operators saw a healthy endpoint, customers got a raw
+    # filesystem path, and the CLI validator (which reads this endpoint) turned
+    # the failure into a HARD REJECT of valid QR codes instead of its
+    # documented fail-open.
+    if result.get("infrastructure_error"):
+        return JSONResponse(
+            {
+                "error": "QR lookup is temporarily unavailable",
+                "qr_code": qr_code,
+            },
+            status_code=503,
+        )
+
     if qp.get("format", "").lower() == "json":
         return JSONResponse(result)
     if result.get("error") or not result.get("landing_page"):

@@ -70,3 +70,51 @@ def test_alias_still_resolves():
     assert v.qr_code_format is not v.qr_code_registered
     # and it must delegate, not re-implement
     assert v.qr_code_format.__doc__ is not None
+
+
+def _fake_urlopen(payload):
+    import io, json as _json
+
+    def _open(url, timeout=15):
+        return io.BytesIO(_json.dumps(payload).encode())
+
+    return _open
+
+
+def test_infrastructure_error_body_degrades_to_allow(monkeypatch):
+    """A broken credential is not evidence that a QR code is unregistered.
+
+    The endpoint answered 200 with the raw ``FileNotFoundError`` body, which
+    ``qr_code_registered`` read as "not in the registry" and rejected --
+    inverting the documented fail-open and blocking valid codes. Patched at the
+    HTTP boundary on purpose: the filter lives inside ``_fetch_qr_registry``, so
+    monkeypatching that function would bypass the code under test.
+    """
+    import urllib.request
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _fake_urlopen(
+            {
+                "error": "[Errno 2] No such file or directory: "
+                "'/home/ubuntu/sentiment_importer/config/cypher_defense_gdrive_key.json'",
+                "qr_code": "QR1",
+                "infrastructure_error": True,
+            }
+        ),
+    )
+    v.qr_code_registered("ANYTHING_AT_ALL")  # must not raise
+
+
+def test_genuine_not_found_still_rejects(monkeypatch):
+    """Guard against a blanket silencer: a real "not found" must still reject."""
+    import urllib.request
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _fake_urlopen({"error": "QR code not found", "qr_code": "QR1"}),
+    )
+    with pytest.raises(ValueError):
+        v.qr_code_registered("NOT_A_REAL_CODE")
