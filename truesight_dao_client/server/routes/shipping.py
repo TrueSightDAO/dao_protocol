@@ -25,14 +25,11 @@ ORIGIN_ADDRESS = {
     "postal_code": "94117",
     "country": "US",
 }
-# Same default destination as the GAS/Rails path when no address is supplied.
-DEFAULT_DESTINATION = {
-    "line1": "1600 Pennsylvania Avenue NW",
-    "city": "Washington",
-    "state": "DC",
-    "postal_code": "20500",
-    "country": "US",
-}
+# NOTE: there is deliberately NO default destination. This route used to fall back to a
+# hardcoded Washington DC address whenever `shippingAddress` was missing or unparseable,
+# which returned a plausible-looking quote for the WRONG destination (e.g. a Hawaii buyer
+# quoted DC rates -- ~$3.39/order of unnoticed freight leakage) instead of failing loudly.
+# A missing/malformed address is now a 400.
 
 
 def _to_float(v) -> float:
@@ -52,7 +49,12 @@ def _parse_shipping_address(raw: str | None) -> dict | None:
         return None
 
 
-def _destination(shipping_address: dict | None) -> dict:
+def _destination(shipping_address: dict | None) -> dict | None:
+    """Map the shop's address payload to an EasyPost address, or None if unusable.
+
+    Returning None (rather than a placeholder) is the point: the caller must reject the
+    request instead of quoting against a destination the buyer never asked for.
+    """
     if shipping_address and shipping_address.get("address"):
         return {k: v for k, v in {
             "line1": str(shipping_address.get("address") or ""),
@@ -62,7 +64,7 @@ def _destination(shipping_address: dict | None) -> dict:
             "postal_code": str(shipping_address.get("zip") or ""),
             "country": shipping_address.get("country") or "US",
         }.items() if v not in (None, "")}
-    return dict(DEFAULT_DESTINATION)
+    return None
 
 
 def _format_rates(options: list[dict]) -> list[dict]:
@@ -96,6 +98,14 @@ async def shipping_rates(request: Request) -> JSONResponse:
         }, status_code=400)
 
     to_address = _destination(_parse_shipping_address(request.query_params.get("shippingAddress")))
+    if to_address is None:
+        # No usable destination. 400 rather than quoting against a default: a wrong-but-
+        # plausible rate silently transfers the freight difference to the DAO.
+        return JSONResponse({
+            "status": "error",
+            "error": "shippingAddress parameter is required and must include a street address",
+        }, status_code=400)
+
     options = easypost_service.calculate_usps_rates(
         weight_oz=weight_oz,
         from_address=ORIGIN_ADDRESS,
