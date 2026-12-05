@@ -80,9 +80,22 @@ def test_shipping_address_json_drives_destination(monkeypatch):
     assert captured["from_address"]["postal_code"] == "94117"  # origin = SF warehouse
 
 
-def test_malformed_address_falls_back_to_default(monkeypatch):
+def test_malformed_address_is_rejected_not_defaulted(monkeypatch):
+    """A malformed address must 400, never fall back to a default destination.
+
+    Replaces ``test_malformed_address_falls_back_to_default``, which asserted
+    the removed behaviour. Quoting a fixed Washington DC address for an
+    unparseable one silently under/over-charged real buyers (Honolulu at
+    19.2 oz is $13.42 vs DC's $10.00), with nothing in the response hinting
+    the address had been discarded.
+    """
     captured = {}
-    monkeypatch.setattr(shipping.easypost_service, "calculate_usps_rates",
-                        lambda **k: captured.update(k) or _CANNED)
-    client.get("/agroverse_shop/shipping_rates?weightOz=5&shippingAddress=not-json{{")
-    assert captured["to_address"]["city"] == "Washington"  # default destination
+
+    def _spy(**k):
+        captured.update(k)
+        return _CANNED
+
+    monkeypatch.setattr(shipping.easypost_service, "calculate_usps_rates", _spy)
+    r = client.get("/agroverse_shop/shipping_rates?weightOz=5&shippingAddress=not-json{{")
+    assert r.status_code == 400
+    assert "to_address" not in captured, "EasyPost must not be called at all"

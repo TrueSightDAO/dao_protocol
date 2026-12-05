@@ -4,12 +4,17 @@ service-account key. Dup header labels (e.g. "Product Image") keep the first non
 
 from __future__ import annotations
 
+import logging
+
 from ..config import get_settings
 from . import base
 
 SPREADSHEET_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 SHEET = "Agroverse QR codes"
 DATA_START_ROW = 2
+
+
+logger = logging.getLogger("dao_protocol.qr_code_lookup")
 
 
 def lookup(qr_code: str) -> dict:
@@ -49,4 +54,14 @@ def lookup(qr_code: str) -> dict:
                 record[header] = value
         return record
     except Exception as exc:  # never 500 a public scan
-        return {"error": str(exc), "qr_code": qr_code}
+        # An infrastructure failure (missing/unreadable service-account key, a
+        # Sheets outage) must NOT look like a data answer. Callers treat a
+        # non-empty "error" as "this QR code is not registered" -- so a broken
+        # credential silently rejected every valid code, and the public scan
+        # returned the raw key path. Flag it so the route can answer 503.
+        logger.exception("QR lookup infrastructure failure for %s", qr_code)
+        return {
+            "error": str(exc),
+            "qr_code": qr_code,
+            "infrastructure_error": True,
+        }

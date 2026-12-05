@@ -578,7 +578,16 @@ def _fetch_qr_registry(qr_code: str) -> dict:
         )
         with urllib.request.urlopen(url, timeout=15) as resp:
             payload = json.load(resp)
-        return payload if isinstance(payload, dict) else {}
+        if not isinstance(payload, dict):
+            return {}
+        # An infrastructure failure must never be read as "this code is
+        # unregistered": that turns a credential problem into a HARD REJECT of
+        # valid QR codes, inverting the documented fail-open. The endpoint now
+        # answers 503 (caught as URLError below); this also covers a leaked or
+        # legacy 200 body that is flagged the same way.
+        if payload.get("infrastructure_error"):
+            return {}
+        return payload
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
         return {}
 

@@ -188,3 +188,24 @@ def test_blank_status_does_not_route_to_provenance(monkeypatch):
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: {**_ASSIGNED, "status": ""})
     loc = client.get("/qr-code-check?qr_code=QR1").headers["location"]
     assert loc.startswith("https://agroverse.shop/shipments/agl4?")
+
+
+def test_infrastructure_error_returns_503_without_leaking_path(monkeypatch):
+    """A credential/Sheets failure must not masquerade as a 200 data answer.
+
+    It was previously 200 + the raw exception string, which leaked a server
+    filesystem path to a public scan and made monitoring read it as healthy.
+    """
+    monkeypatch.setattr(
+        qr_code_lookup,
+        "lookup",
+        lambda c: {
+            "error": "No such file or directory: '/etc/secret/key.json'",
+            "qr_code": c,
+            "infrastructure_error": True,
+        },
+    )
+    r = client.get("/qr-code-check?qr_code=QR1&format=json")
+    assert r.status_code == 503
+    assert "/etc/secret" not in r.text
+    assert "temporarily unavailable" in r.json()["error"]
