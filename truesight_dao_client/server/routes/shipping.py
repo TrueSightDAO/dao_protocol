@@ -87,10 +87,13 @@ def _format_rates(options: list[dict]) -> list[dict]:
 async def shipping_rates(request: Request) -> JSONResponse:
     weight_oz = _to_float(request.query_params.get("weightOz"))
     if weight_oz <= 0:
+        # 400, not FastAPI's default 200: callers key off the HTTP status.
+        # The shop's JS treats a 200 + status!="success" as "try GAS instead",
+        # which silently bought a ~3s round-trip that fails identically.
         return JSONResponse({
             "status": "error",
             "error": "weightOz parameter is required and must be greater than 0",
-        })
+        }, status_code=400)
 
     to_address = _destination(_parse_shipping_address(request.query_params.get("shippingAddress")))
     options = easypost_service.calculate_usps_rates(
@@ -101,11 +104,15 @@ async def shipping_rates(request: Request) -> JSONResponse:
     )
 
     if not options:
+        # 400 so a caller can distinguish "no rates" from success without
+        # parsing the body. NOTE: this branch conflates an invalid destination
+        # with an EasyPost outage; a 502 for the latter would be more precise
+        # but would require the service layer to surface the distinction.
         return JSONResponse({
             "status": "error",
             "error": "Unable to calculate shipping rates. Please ensure EasyPost API is "
                      "configured and address is valid. Check server logs for details.",
-        })
+        }, status_code=400)
 
     return JSONResponse({
         "status": "success",

@@ -23,9 +23,15 @@ _CANNED = [{
 
 def test_missing_weight_is_error():
     r = client.get("/agroverse_shop/shipping_rates")
-    assert r.status_code == 200
+    assert r.status_code == 400
     assert r.json()["status"] == "error"
     assert "weightOz" in r.json()["error"]
+
+
+def test_zero_weight_is_400():
+    r = client.get("/agroverse_shop/shipping_rates?weightOz=0")
+    assert r.status_code == 400
+    assert r.json()["status"] == "error"
 
 
 def test_success_formats_rates_for_shop(monkeypatch):
@@ -47,6 +53,7 @@ def test_success_formats_rates_for_shop(monkeypatch):
 def test_empty_rates_is_error(monkeypatch):
     monkeypatch.setattr(shipping.easypost_service, "calculate_usps_rates", lambda **k: [])
     r = client.get("/agroverse_shop/shipping_rates?weightOz=8")
+    assert r.status_code == 400
     assert r.json()["status"] == "error"
     assert "Unable to calculate" in r.json()["error"]
 
