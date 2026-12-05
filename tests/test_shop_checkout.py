@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -102,9 +100,14 @@ def test_zero_quantity_is_rejected(wired):
     assert "quantity" in r.json()["error"]
 
 
-def test_no_rates_refuses_and_never_calls_stripe(wired):
+def test_no_rates_refuses_and_never_calls_stripe(wired, monkeypatch):
     """Never build a session without freight: Stripe would bill free shipping."""
-    shop_checkout.easypost_service.calculate_usps_rates = lambda **kw: []
+    # monkeypatch, NOT a bare assignment: `shop_checkout.easypost_service` is the same
+    # module object `routes/shipping.py` imports, so assigning directly would clobber
+    # it for the rest of the pytest session and break test_shipping.py.
+    monkeypatch.setattr(
+        shop_checkout.easypost_service, "calculate_usps_rates", lambda **kw: []
+    )
     r = _post(shippingAddress={})
     assert r.status_code == 400
     assert wired["stripe"] is None
@@ -156,6 +159,20 @@ def test_stripe_unconfigured_is_503(wired, monkeypatch):
         shop_checkout.stripe_client, "create_shop_checkout_session", lambda **kw: None
     )
     assert _post().status_code == 503
+
+
+def test_stripe_exception_is_502(wired, monkeypatch):
+    """A Stripe failure must surface as 502, not a 200 with status:error."""
+
+    def boom(**kw):
+        raise RuntimeError("card declined upstream")
+
+    monkeypatch.setattr(
+        shop_checkout.stripe_client, "create_shop_checkout_session", boom
+    )
+    r = _post()
+    assert r.status_code == 502
+    assert "card declined upstream" in r.json()["error"]
 
 
 def test_shipping_options_are_passed_through(wired):
