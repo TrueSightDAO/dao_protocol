@@ -11,6 +11,14 @@ from truesight_dao_client.server.routes import shipping
 
 client = TestClient(create_app())
 
+_ADDR_JSON = json.dumps({
+    "address": "742 Evergreen Terrace",
+    "city": "Springfield",
+    "state": "OR",
+    "zip": "97477",
+    "country": "US",
+})
+
 _CANNED = [{
     "shipping_rate_data": {
         "type": "fixed_amount",
@@ -36,7 +44,8 @@ def test_zero_weight_is_400():
 
 def test_success_formats_rates_for_shop(monkeypatch):
     monkeypatch.setattr(shipping.easypost_service, "calculate_usps_rates", lambda **k: _CANNED)
-    r = client.get("/agroverse_shop/shipping_rates?weightOz=8")
+    # A destination is now required, so the success path must supply one.
+    r = client.get(f"/agroverse_shop/shipping_rates?weightOz=8&shippingAddress={_ADDR_JSON}")
     body = r.json()
     assert body["status"] == "success"
     assert body["totalWeightOz"] == 8.0
@@ -52,7 +61,9 @@ def test_success_formats_rates_for_shop(monkeypatch):
 
 def test_empty_rates_is_error(monkeypatch):
     monkeypatch.setattr(shipping.easypost_service, "calculate_usps_rates", lambda **k: [])
-    r = client.get("/agroverse_shop/shipping_rates?weightOz=8")
+    # Empty EasyPost options for a VALID destination must still be "no rates", not the
+    # missing-address 400 -- otherwise the two branches are indistinguishable.
+    r = client.get(f"/agroverse_shop/shipping_rates?weightOz=8&shippingAddress={_ADDR_JSON}")
     assert r.status_code == 400
     assert r.json()["status"] == "error"
     assert "Unable to calculate" in r.json()["error"]
