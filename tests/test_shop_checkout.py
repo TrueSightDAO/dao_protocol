@@ -146,7 +146,26 @@ def test_malformed_image_is_dropped(wired):
 def test_relative_image_is_absolutised(wired):
     _post()
     product = wired["stripe"]["line_items"][0]["price_data"]["product_data"]
-    assert product["images"] == ["https://www.agroverse.shop/assets/bar.jpg"]
+    assert product["images"] == ["https://agroverse.shop/assets/bar.jpg"]
+
+
+def test_production_base_url_is_apex_not_www():
+    """Production must emit apex URLs, never ``www``.
+
+    ``www.agroverse.shop`` answers 301 to the apex for every path, including
+    images. Stripe fetches ``product_data.images`` server-side without following
+    redirects, so a ``www`` image URL is a 301 there -- i.e. no image on the
+    Stripe checkout page. Apex serves the same path with a direct 200.
+
+    Written against the constants rather than through ``_post`` so it fails on
+    the cause (the host) instead of on a keyword argument's default.
+    """
+    from truesight_dao_client.server.routes import shop_checkout
+
+    assert shop_checkout._BASE_URLS["production"] == "https://agroverse.shop"
+    assert shop_checkout._DEFAULT_BASE_URL == "https://agroverse.shop"
+    for base in shop_checkout._BASE_URLS.values():
+        assert "//www." not in base, f"{base} is a redirecting host, not a base URL"
 
 
 def test_urls_follow_environment(wired):
