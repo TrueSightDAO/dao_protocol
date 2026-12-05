@@ -41,6 +41,40 @@ def create_qr_checkout_session(qr_code: str, product_data: dict, unit_amount_cen
     )
 
 
+def create_shop_checkout_session(
+    line_items: list,
+    shipping_options: list,
+    success_url: str,
+    cancel_url: str,
+    metadata: dict,
+):
+    """Create a `mode=payment` Checkout Session for an Agroverse shop cart.
+
+    Port of the GAS `createCheckoutSession`. Returns the session (with `.url`) or
+    None when Stripe isn't configured (gate-off safe, same as the QR flow).
+
+    `shipping_options` is required here, not optional: the caller refuses to build a
+    session without freight, because Stripe treats an absent option list as free
+    shipping and the DAO silently absorbs the cost.
+    """
+    s = _stripe()
+    if s is None:
+        return None
+    return s.checkout.Session.create(
+        payment_method_types=["card"],
+        customer_creation="always",
+        line_items=line_items,
+        mode="payment",
+        success_url=success_url,
+        cancel_url=cancel_url,
+        metadata=metadata,
+        shipping_address_collection={"allowed_countries": ["US"]},
+        billing_address_collection="required",
+        phone_number_collection={"enabled": True},
+        shipping_options=shipping_options,
+    )
+
+
 def retrieve_session_with_charges(session_id: str):
     s = _stripe()
     if s is None:
