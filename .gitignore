@@ -8,3 +8,18 @@ __pycache__/
 venv/
 .venv/
 .DS_Store
+
+# Service-account private keys -- NEVER commit.
+#
+# dao_protocol is deployed with DAO_PROTOCOL_GOOGLE_CREDS_DIR pointing INSIDE the
+# working tree (/home/ubuntu/dao_protocol/config/google), so these keys sit right
+# next to tracked code and a bare `git add -A` would commit live credentials.
+#
+# This directory did not exist on the dao_protocol host until 2026-12-05, which is
+# why the gap was never noticed: the .env entry pointed at nothing, so there was
+# never a key file for git to see. The moment the keys were provisioned they
+# showed up as untracked. Guarding at the repo level so a fresh deploy onto any
+# host cannot repeat it -- a fix in .git/info/exclude does not travel.
+config/google/
+*_gdrive_key.json
+edgar_dapp_listener_key.json
