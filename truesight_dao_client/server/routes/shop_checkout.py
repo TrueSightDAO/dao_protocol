@@ -29,9 +29,9 @@ router = APIRouter()
 # site rather than to a relative URL, which Stripe would reject.
 _BASE_URLS = {
     "development": "https://beta.agroverse.shop",
-    "production": "https://www.agroverse.shop",
+    "production": "https://agroverse.shop",
 }
-_DEFAULT_BASE_URL = "https://www.agroverse.shop"
+_DEFAULT_BASE_URL = "https://agroverse.shop"
 
 # Must stay in lockstep with js/checkout-shipping-calculator.js, which computes the
 # same package weight client-side for the rates call.
