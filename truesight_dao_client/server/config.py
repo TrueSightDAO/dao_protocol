@@ -24,7 +24,17 @@ _LEGACY_CREDS_DIR = "/home/ubuntu/sentiment_importer/config"
 # directory (the autopilot EC2 ships them under config/google). We probe these
 # in order so the server "just works" wherever it is deployed, instead of
 # raising FileNotFoundError on a path that only exists on the Edgar box.
+# The project's own checkout: a dao_protocol deploy ships its service-account
+# JSONs under ``<repo>/config/google``. Resolved relative to THIS file so it
+# works wherever the repo is checked out. Without it the server only found its
+# own keys because ``DAO_PROTOCOL_GOOGLE_CREDS_DIR`` happened to be set in the
+# box .env -- a deploy missing that line fell straight through to the legacy
+# Edgar-box path, and /qr-code-check answered with a raw
+# ``/home/ubuntu/sentiment_importer/config/...`` path (2026-12-05).
+_PROJECT_CREDS_DIR = str(Path(__file__).resolve().parents[2] / "config" / "google")
+
 _BUILTIN_CREDS_DIRS = (
+    _PROJECT_CREDS_DIR,
     "/opt/truesight_autopilot/config/google",
     _LEGACY_CREDS_DIR,
 )
