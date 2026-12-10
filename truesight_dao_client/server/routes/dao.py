@@ -559,7 +559,7 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
 
     # --- email onboarding ([EMAIL REGISTERED] / [EMAIL VERIFICATION]) ---
     if signature_verification == "success":
-        email_result = email_registration.handle_after_successful_verify(text, verification_result)
+        email_result = email_registration.handle_after_successful_verify(text, verification_result, background)
     else:
         email_result = None
 
@@ -573,6 +573,24 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
         "fileUploadedToGithub": file_uploaded,
         "emailRegistration": email_result,
     }, headers=_ACAO)
+
+
+@router.get("/dao/email_registration_status")
+async def email_registration_status(public_key: str = "") -> JSONResponse:
+    """Read-only sign-in status for a digital signature (KAN-233).
+
+    Returns {status: NONE|VERIFYING|ACTIVE, email_last_sent, resend_available_in_s}.
+    Deliberately never returns the email address or the verification key.
+    """
+    pk = (public_key or "").strip()
+    if not pk:
+        return JSONResponse({"status": "error", "error": "Missing public_key"},
+                            status_code=400, headers=_ACAO)
+    try:
+        return JSONResponse(email_registration.get_status(pk), headers=_ACAO)
+    except Exception as exc:
+        return JSONResponse({"status": "error", "error": str(exc)},
+                            status_code=500, headers=_ACAO)
 
 
 @router.post("/dao/submit_contribution_review")

@@ -27,6 +27,7 @@ import time
 from datetime import datetime, timezone
 
 import requests
+from fastapi import BackgroundTasks
 
 from .config import get_settings
 from .sheets import contributors_digital_signatures as cds
@@ -36,19 +37,39 @@ _DEFAULT_RETURN_URL = "https://truesightdao.github.io/dapp/create_signature.html
 _RESEND_COOLDOWN_SECONDS = 60
 
 
-def handle_after_successful_verify(text: str, verification_result: dict | None) -> dict:
+def handle_after_successful_verify(
+    text: str,
+    verification_result: dict | None,
+    background: BackgroundTasks | None = None,
+) -> dict:
+    """Run the email onboarding side of a verified submission.
+
+    When `background` is supplied (the normal path from the route), the two slow GAS
+    round-trips are deferred so the HTTP response is not blocked (KAN-233):
+      * registration/ resend -> the verification EMAIL itself is queued;
+      * verification activation -> the dao_members.json CACHE REFRESH is queued.
+    Passing `background=None` keeps the original synchronous behaviour (used by tests and
+    any non-HTTP caller).
+    """
     if not text or not (isinstance(verification_result, dict) and verification_result.get("success")):
         return {"applicable": False}
+    started = time.monotonic()
+    event = "EMAIL_VERIFICATION" if "[EMAIL VERIFICATION EVENT]" in text else "EMAIL_REGISTERED"
     try:
         if "[EMAIL REGISTERED EVENT]" in text:
-            return {"applicable": True, **_process_registration(text, verification_result)}
-        if "[EMAIL VERIFICATION EVENT]" in text:
-            return {"applicable": True, **_process_verification(text, verification_result)}
-        return {"applicable": False}
+            out = {"applicable": True, **_process_registration(text, verification_result, background)}
+        elif "[EMAIL VERIFICATION EVENT]" in text:
+            out = {"applicable": True, **_process_verification(text, verification_result, background)}
+        else:
+            return {"applicable": False}
     except Exception as exc:
-        event = "EMAIL_VERIFICATION" if "[EMAIL VERIFICATION EVENT]" in text else "EMAIL_REGISTERED"
         logger.error("email_registration error: %s", exc)
         return {"applicable": True, "ok": False, "event": event, "error": str(exc)}
+    logger.info(
+        "email_registration timing event=%s total_ms=%d ok=%s deferred=%s",
+        event, int((time.monotonic() - started) * 1000), out.get("ok"), background is not None,
+    )
+    return out
 
 
 def _extract_field(text: str, label: str) -> str | None:
@@ -92,7 +113,7 @@ def _parse_timestamp(ts: str) -> datetime | None:
     return None
 
 
-def _process_registration(text: str, vr: dict) -> dict:
+def _process_registration(text: str, vr: dict, background: BackgroundTasks | None = None) -> dict:
     email = (_extract_field(text, "Email") or "").lower().strip()
     if not email or "@" not in email:
         return {"ok": False, "event": "EMAIL_REGISTERED", "error": "Invalid or missing email address."}
@@ -133,12 +154,21 @@ def _process_registration(text: str, vr: dict) -> dict:
                                 "retry_after_s": retry_after,
                                 "email": existing.get("email") or email}
 
-            # Cooldown passed or no prior send — re-send the email
-            gas = _trigger_verification_email(
-                existing.get("email") or email,
-                existing_vk,
-                _generation_source_url(text)
-            )
+            # Cooldown passed or no prior send — re-send the email.
+            # Deferred when `background` is supplied: the GAS mailer's GET(20s)+POST(20s)
+            # ladder must not sit in the request path (KAN-233).
+            resend_email = existing.get("email") or email
+            resend_url = _generation_source_url(text)
+            if background is not None:
+                background.add_task(_send_verification_email_bg, resend_email, existing_vk, resend_url, sheet_row)
+                logger.info("EMAIL REGISTERED: resend queued for row=%s", sheet_row)
+                return {"ok": True, "event": "EMAIL_REGISTERED",
+                        "resent": True, "cooldown": False,
+                        "email": resend_email,
+                        "verification_email_queued": True,
+                        "verification_email_sent": False,
+                        "skipped": False}
+            gas = _trigger_verification_email(resend_email, existing_vk, resend_url)
             if not gas.get("ok"):
                 return {"ok": False, "event": "EMAIL_REGISTERED",
                         "error": gas.get("error") or "Verification email could not be resent."}
@@ -157,7 +187,17 @@ def _process_registration(text: str, vr: dict) -> dict:
     if not cds.append_pending_row(email, pk, vk):
         return {"ok": False, "event": "EMAIL_REGISTERED", "error": "Failed to append Contributors Digital Signatures row."}
 
-    gas = _trigger_verification_email(email, vk, _generation_source_url(text))
+    return_url = _generation_source_url(text)
+    if background is not None:
+        # Row is already appended (fast Sheets API); the GAS send goes to the background so
+        # the shop can show "check your inbox" immediately instead of spinning for ~40s.
+        background.add_task(_send_verification_email_bg, email, vk, return_url, pk)
+        logger.info("EMAIL REGISTERED: verification email queued for pk=%s", pk[:12])
+        return {"ok": True, "event": "EMAIL_REGISTERED", "email": email,
+                "verification_email_queued": True,
+                "verification_email_sent": False, "skipped": False}
+
+    gas = _trigger_verification_email(email, vk, return_url)
     if not gas.get("ok"):
         return {"ok": False, "event": "EMAIL_REGISTERED", "error": gas.get("error") or "Verification email could not be sent."}
 
@@ -170,7 +210,7 @@ def _process_registration(text: str, vr: dict) -> dict:
             "verification_email_sent": True, "skipped": False}
 
 
-def _process_verification(text: str, vr: dict) -> dict:
+def _process_verification(text: str, vr: dict, background: BackgroundTasks | None = None) -> dict:
     pk = _pubkey_for_sheet(vr, text)
     vk = cds.normalize_verification_key(_extract_field(text, "Verification Key") or "")
     email = (_extract_field(text, "Email") or "").lower().strip()
@@ -180,6 +220,13 @@ def _process_verification(text: str, vr: dict) -> dict:
     result = cds.consume_verification(pk, vk, email or None)
     outcome = result.get("outcome")
     if outcome == "activated":
+        # Activation itself is complete once consume_verification returns. dao_members.json
+        # is a DERIVED cache that agroverse.shop does not even read (it trusts this
+        # response's emailRegistration.status), so it must not block the reply (KAN-233).
+        if background is not None:
+            background.add_task(_refresh_dao_members_cache_bg)
+            return {"ok": True, "event": "EMAIL_VERIFICATION", "activated": True,
+                    "cache_refresh": "queued"}
         cache = _trigger_dao_members_cache_refresh()
         if not cache.get("ok"):
             logger.warning("dao_members cache refresh failed after activation: %s", cache.get("error"))
@@ -195,6 +242,85 @@ def _process_verification(text: str, vr: dict) -> dict:
         return {"ok": False, "event": "EMAIL_VERIFICATION",
                 "error": "No matching pending verification row (check verification key or wait for sheet sync)."}
     return {"ok": False, "event": "EMAIL_VERIFICATION", "error": result.get("error") or "Verification processing failed."}
+
+
+def _resolve_row(row_or_pk) -> int | None:
+    """The background sender is handed a sheet row (resend) or a public key (fresh row)."""
+    if isinstance(row_or_pk, int):
+        return row_or_pk
+    try:
+        fresh = cds.find_by_public_key(row_or_pk)
+    except Exception as exc:
+        logger.warning("could not resolve row for background email: %s", exc)
+        return None
+    return (fresh or {}).get("row")
+
+
+def _send_verification_email_bg(email: str, verification_key: str,
+                                return_url: str | None, row_or_pk) -> None:
+    """Background sender: GAS mailer + last-sent stamp. Never raises into the request path.
+
+    `update_email_last_sent` is stamped ONLY after GAS confirms ok, so a failed send does not
+    trip the 60s resend cooldown (KAN-51) and the user can retry immediately.
+    """
+    started = time.monotonic()
+    try:
+        gas = _trigger_verification_email(email, verification_key, return_url)
+        if not gas.get("ok"):
+            logger.error("verification email FAILED in background: %s", gas.get("error") or gas)
+            return
+        row = _resolve_row(row_or_pk)
+        if row:
+            cds.update_email_last_sent(row)
+        logger.info("verification email sent in background row=%s email_ms=%d",
+                    row, int((time.monotonic() - started) * 1000))
+    except Exception as exc:
+        logger.error("verification email background task crashed: %s", exc)
+
+
+def _refresh_dao_members_cache_bg() -> None:
+    """Background wrapper around the cache refresh, keeping its bounded retries."""
+    started = time.monotonic()
+    try:
+        cache = _trigger_dao_members_cache_refresh()
+        if not cache.get("ok"):
+            logger.warning("dao_members cache refresh failed in background: %s", cache.get("error"))
+        else:
+            logger.info("dao_members cache refresh done in background cache_ms=%d attempts=%s",
+                        int((time.monotonic() - started) * 1000), cache.get("attempts"))
+    except Exception as exc:
+        logger.error("dao_members cache refresh background task crashed: %s", exc)
+
+
+def get_status(public_key_b64: str) -> dict:
+    """Non-disclosing sign-in status for a digital signature (KAN-233).
+
+    Lets the shop POLL instead of re-submitting [EMAIL REGISTERED EVENT] — that re-submit is
+    what fired a fresh verification email on every "I've verified, check again" press.
+    Never returns the email address or the verification key.
+    """
+    pk = (public_key_b64 or "").strip()
+    if not pk:
+        return {"status": "NONE", "resend_available_in_s": 0}
+    try:
+        rec = cds.find_by_public_key(pk)
+    except Exception as exc:
+        logger.warning("email_registration status lookup failed: %s", exc)
+        return {"status": "NONE", "resend_available_in_s": 0}
+    if not rec:
+        return {"status": "NONE", "resend_available_in_s": 0}
+    status = (rec.get("status") or "").strip().upper() or "NONE"
+    row = rec.get("row") or 0
+    last_sent = None
+    remaining = 0
+    if row:
+        last_sent = cds.get_email_last_sent(row)
+        if status == "VERIFYING" and last_sent:
+            dt = _parse_timestamp(last_sent)
+            if dt:
+                elapsed = (datetime.now(timezone.utc) - dt).total_seconds()
+                remaining = max(0, int(_RESEND_COOLDOWN_SECONDS - elapsed))
+    return {"status": status, "email_last_sent": last_sent, "resend_available_in_s": remaining}
 
 
 def _gas_json_ok(resp) -> bool:
