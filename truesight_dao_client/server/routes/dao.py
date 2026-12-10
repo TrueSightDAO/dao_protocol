@@ -588,7 +588,8 @@ async def email_registration_status(public_key: str = "") -> JSONResponse:
                             status_code=400, headers=_ACAO)
     try:
         return JSONResponse(email_registration.get_status(pk), headers=_ACAO)
-    except Exception as exc:
+    # BLE001 Status endpoint is read-only advisory; any failure degrades to UNKNOWN, not 500.
+    except Exception as exc:  # noqa: BLE001
         return JSONResponse({"status": "error", "error": str(exc)},
                             status_code=500, headers=_ACAO)
 

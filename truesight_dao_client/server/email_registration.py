@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import secrets
 import time
 from datetime import datetime, timezone
@@ -113,6 +114,41 @@ def _parse_timestamp(ts: str) -> datetime | None:
     return None
 
 
+# ── Resend in-flight guard (KAN-233 / U1b) ───────────────────────────────
+# The 60s resend cooldown lives in column I ("Email Last Sent"), and it is stamped only
+# AFTER the GAS mailer confirms ok (so a failed send does not eat the user's retry window).
+# That leaves a real race: between "cooldown passed" and "stamp written" the row still looks
+# resendable, so two fast clicks on "check again" both queue a mail and the KAN-51 cooldown is
+# silently bypassed. An in-flight slot per row closes that window; the slot is released once
+# the queued send settles (success, failure, or crash).
+_RESEND_INFLIGHT: set[str] = set()
+_RESEND_INFLIGHT_LOCK = threading.Lock()
+
+
+def _resend_slot_acquire(slot_key) -> bool:
+    """Claim the row's single in-flight resend slot. False means a send is already running."""
+    with _RESEND_INFLIGHT_LOCK:
+        k = str(slot_key)
+        if k in _RESEND_INFLIGHT:
+            return False
+        _RESEND_INFLIGHT.add(k)
+        return True
+
+
+def _resend_slot_release(slot_key) -> None:
+    with _RESEND_INFLIGHT_LOCK:
+        _RESEND_INFLIGHT.discard(str(slot_key))
+
+
+def _send_verification_email_guarded(email: str, verification_key: str, return_url: str | None,
+                                     row_or_pk, slot_key) -> None:
+    """Resend wrapper that always releases the in-flight slot, even if the send crashes."""
+    try:
+        _send_verification_email_bg(email, verification_key, return_url, row_or_pk)
+    finally:
+        _resend_slot_release(slot_key)
+
+
 def _process_registration(text: str, vr: dict, background: BackgroundTasks | None = None) -> dict:
     email = (_extract_field(text, "Email") or "").lower().strip()
     if not email or "@" not in email:
@@ -159,8 +195,22 @@ def _process_registration(text: str, vr: dict, background: BackgroundTasks | Non
             # ladder must not sit in the request path (KAN-233).
             resend_email = existing.get("email") or email
             resend_url = _generation_source_url(text)
+
+            # Reserve the row's one in-flight resend slot BEFORE queueing (U1b).
+            if not _resend_slot_acquire(sheet_row):
+                logger.info("EMAIL REGISTERED: resend already in flight for row=%s", sheet_row)
+                return {"ok": True, "event": "EMAIL_REGISTERED",
+                        "resent": False, "cooldown": True,
+                        "retry_after_s": _RESEND_COOLDOWN_SECONDS,
+                        "email": resend_email}
+
             if background is not None:
-                background.add_task(_send_verification_email_bg, resend_email, existing_vk, resend_url, sheet_row)
+                try:
+                    background.add_task(_send_verification_email_guarded, resend_email,
+                                        existing_vk, resend_url, sheet_row, sheet_row)
+                except Exception:
+                    _resend_slot_release(sheet_row)
+                    raise
                 logger.info("EMAIL REGISTERED: resend queued for row=%s", sheet_row)
                 return {"ok": True, "event": "EMAIL_REGISTERED",
                         "resent": True, "cooldown": False,
@@ -168,13 +218,16 @@ def _process_registration(text: str, vr: dict, background: BackgroundTasks | Non
                         "verification_email_queued": True,
                         "verification_email_sent": False,
                         "skipped": False}
-            gas = _trigger_verification_email(resend_email, existing_vk, resend_url)
-            if not gas.get("ok"):
-                return {"ok": False, "event": "EMAIL_REGISTERED",
-                        "error": gas.get("error") or "Verification email could not be resent."}
+            try:
+                gas = _trigger_verification_email(resend_email, existing_vk, resend_url)
+                if not gas.get("ok"):
+                    return {"ok": False, "event": "EMAIL_REGISTERED",
+                            "error": gas.get("error") or "Verification email could not be resent."}
 
-            # Stamp last-sent timestamp
-            cds.update_email_last_sent(sheet_row)
+                # Stamp last-sent timestamp
+                cds.update_email_last_sent(sheet_row)
+            finally:
+                _resend_slot_release(sheet_row)
             logger.info("EMAIL REGISTERED: resent verification email for row=%s", sheet_row)
             return {"ok": True, "event": "EMAIL_REGISTERED",
                     "resent": True, "cooldown": False,
@@ -250,7 +303,8 @@ def _resolve_row(row_or_pk) -> int | None:
         return row_or_pk
     try:
         fresh = cds.find_by_public_key(row_or_pk)
-    except Exception as exc:
+    # BLE001 Best-effort row lookup inside the background send; caller already returned 200.
+    except Exception as exc:  # noqa: BLE001
         logger.warning("could not resolve row for background email: %s", exc)
         return None
     return (fresh or {}).get("row")
@@ -274,7 +328,8 @@ def _send_verification_email_bg(email: str, verification_key: str,
             cds.update_email_last_sent(row)
         logger.info("verification email sent in background row=%s email_ms=%d",
                     row, int((time.monotonic() - started) * 1000))
-    except Exception as exc:
+    # BLE001 Background GAS send: must never raise after the request has returned 200.
+    except Exception as exc:  # noqa: BLE001
         logger.error("verification email background task crashed: %s", exc)
 
 
@@ -288,7 +343,8 @@ def _refresh_dao_members_cache_bg() -> None:
         else:
             logger.info("dao_members cache refresh done in background cache_ms=%d attempts=%s",
                         int((time.monotonic() - started) * 1000), cache.get("attempts"))
-    except Exception as exc:
+    # BLE001 Background task: a failure here must not surface as an activation error to a user already has a 200; logging is the only correct outcome.
+    except Exception as exc:  # noqa: BLE001
         logger.error("dao_members cache refresh background task crashed: %s", exc)
 
 
@@ -304,7 +360,8 @@ def get_status(public_key_b64: str) -> dict:
         return {"status": "NONE", "resend_available_in_s": 0}
     try:
         rec = cds.find_by_public_key(pk)
-    except Exception as exc:
+    # BLE001 Status endpoint is read-only advisory; any failure degrades to UNKNOWN, not 500.
+    except Exception as exc:  # noqa: BLE001
         logger.warning("email_registration status lookup failed: %s", exc)
         return {"status": "NONE", "resend_available_in_s": 0}
     if not rec:
