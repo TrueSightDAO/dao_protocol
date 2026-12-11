@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from truesight_dao_client.server import dedup, email_registration as er
+from truesight_dao_client.server import email_registration as er
+from truesight_dao_client.server.crypto import verify
 from truesight_dao_client.server.main import create_app
 from truesight_dao_client.server.routes import dao
 from truesight_dao_client.server.sheets import contributors_digital_signatures as cds
-from truesight_dao_client.server.crypto import verify
 from truesight_dao_client.server.sheets import telegram_raw_log
 
 client = TestClient(create_app())
@@ -19,27 +19,41 @@ VER = "[EMAIL VERIFICATION EVENT]\n- Email: alice@example.com\n- Verification Ke
 
 
 def test_not_applicable_without_success():
-    assert er.handle_after_successful_verify(REG, {"success": False}) == {"applicable": False}
+    assert er.handle_after_successful_verify(REG, {"success": False}) == {
+        "applicable": False
+    }
 
 
 def test_not_applicable_non_email_event():
-    assert er.handle_after_successful_verify("[SALES EVENT]\n--------\n", VR) == {"applicable": False}
+    assert er.handle_after_successful_verify("[SALES EVENT]\n--------\n", VR) == {
+        "applicable": False
+    }
 
 
 def test_registration_new_sends_email(monkeypatch):
     monkeypatch.setattr(cds, "normalize_public_key", lambda v: "PK1")
     monkeypatch.setattr(cds, "find_by_public_key", lambda pk: None)
     captured = {}
-    monkeypatch.setattr(cds, "append_pending_row", lambda e, p, vk: captured.update(email=e, pk=p) or True)
-    monkeypatch.setattr(er, "_trigger_verification_email", lambda email, vk, ru: {"ok": True})
+    monkeypatch.setattr(
+        cds,
+        "append_pending_row",
+        lambda e, p, vk: captured.update(email=e, pk=p) or True,
+    )
+    monkeypatch.setattr(
+        er, "_trigger_verification_email", lambda email, vk, ru: {"ok": True}
+    )
     out = er.handle_after_successful_verify(REG, VR)
     assert out["applicable"] and out["ok"] and out["verification_email_sent"]
-    assert captured["email"] == "alice@example.com"        # extracted + lowercased
+    assert captured["email"] == "alice@example.com"  # extracted + lowercased
 
 
 def test_registration_existing_is_skipped(monkeypatch):
     monkeypatch.setattr(cds, "normalize_public_key", lambda v: "PK1")
-    monkeypatch.setattr(cds, "find_by_public_key", lambda pk: {"status": "ACTIVE", "email": "alice@example.com", "row": 5})
+    monkeypatch.setattr(
+        cds,
+        "find_by_public_key",
+        lambda pk: {"status": "ACTIVE", "email": "alice@example.com", "row": 5},
+    )
     out = er.handle_after_successful_verify(REG, VR)
     assert out["ok"] and out["skipped"] and out["verification_email_sent"] is False
 
@@ -54,9 +68,17 @@ def test_registration_missing_email_fails(monkeypatch):
 def test_verification_activated_triggers_cache_refresh(monkeypatch):
     monkeypatch.setattr(cds, "normalize_public_key", lambda v: "PK1")
     monkeypatch.setattr(cds, "normalize_verification_key", lambda v: "VK123")
-    monkeypatch.setattr(cds, "consume_verification", lambda pk, vk, email=None: {"outcome": "activated", "row": 9})
+    monkeypatch.setattr(
+        cds,
+        "consume_verification",
+        lambda pk, vk, email=None: {"outcome": "activated", "row": 9},
+    )
     called = {"n": 0}
-    monkeypatch.setattr(er, "_trigger_dao_members_cache_refresh", lambda: called.update(n=called["n"] + 1) or {"ok": True})
+    monkeypatch.setattr(
+        er,
+        "_trigger_dao_members_cache_refresh",
+        lambda: called.update(n=called["n"] + 1) or {"ok": True},
+    )
     out = er.handle_after_successful_verify(VER, VR)
     assert out["ok"] and out["activated"] is True and out["cache_refresh"] is True
     assert called["n"] == 1, "cache refresh must fire after a successful activation"
@@ -66,8 +88,16 @@ def test_verification_activated_when_cache_refresh_fails_still_succeeds(monkeypa
     # cache refresh is best-effort: activation is what matters
     monkeypatch.setattr(cds, "normalize_public_key", lambda v: "PK1")
     monkeypatch.setattr(cds, "normalize_verification_key", lambda v: "VK123")
-    monkeypatch.setattr(cds, "consume_verification", lambda pk, vk, email=None: {"outcome": "activated", "row": 9})
-    monkeypatch.setattr(er, "_trigger_dao_members_cache_refresh", lambda: {"ok": False, "error": "GAS down"})
+    monkeypatch.setattr(
+        cds,
+        "consume_verification",
+        lambda pk, vk, email=None: {"outcome": "activated", "row": 9},
+    )
+    monkeypatch.setattr(
+        er,
+        "_trigger_dao_members_cache_refresh",
+        lambda: {"ok": False, "error": "GAS down"},
+    )
     out = er.handle_after_successful_verify(VER, VR)
     assert out["ok"] and out["activated"] is True and out["cache_refresh"] is False
 
@@ -75,24 +105,43 @@ def test_verification_activated_when_cache_refresh_fails_still_succeeds(monkeypa
 def test_verification_pubkey_mismatch(monkeypatch):
     monkeypatch.setattr(cds, "normalize_public_key", lambda v: "PK1")
     monkeypatch.setattr(cds, "normalize_verification_key", lambda v: "VK123")
-    monkeypatch.setattr(cds, "consume_verification", lambda pk, vk, email=None: {"outcome": "pubkey_mismatch", "row": 9})
+    monkeypatch.setattr(
+        cds,
+        "consume_verification",
+        lambda pk, vk, email=None: {"outcome": "pubkey_mismatch", "row": 9},
+    )
     out = er.handle_after_successful_verify(VER, VR)
     assert out["ok"] is False and "different device" in out["error"]
 
 
-def test_dao_route_returns_422_on_email_failure(monkeypatch):
-    monkeypatch.setattr(verify, "verify", lambda t: {"success": True, "public_key": "PUBKEY_PEM"})
-    monkeypatch.setattr(dedup, "is_duplicate", lambda sig: False)
+def test_dao_route_surfaces_email_failure_without_failing_submission(monkeypatch):
+    monkeypatch.setattr(
+        verify, "verify", lambda t: {"success": True, "public_key": "PUBKEY_PEM"}
+    )
     monkeypatch.setattr(telegram_raw_log, "add_record", lambda *a, **k: True)
-    monkeypatch.setattr(dao.email_registration, "handle_after_successful_verify",
-                        lambda text, vr: {"applicable": True, "ok": False, "event": "EMAIL_REGISTERED", "error": "boom"})
+    monkeypatch.setattr(
+        dao.email_registration,
+        "handle_after_successful_verify",
+        lambda text, vr, bg=None, stages=None: {
+            "applicable": True,
+            "ok": False,
+            "event": "EMAIL_REGISTERED",
+            "error": "boom",
+        },
+    )
     r = client.post("/dao/submit_contribution", data={"text": REG})
-    assert r.status_code == 422
-    assert r.json()["error"] == "boom"
+    # An email-onboarding failure does NOT fail the whole submission: the route is
+    # deliberately fire-and-forget for onboarding and reports the outcome in
+    # `emailRegistration`, returning 200. (422 on this route is reserved for an
+    # invalid Target Ledger on a DAO Inventory Expense Event.)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["emailRegistration"]["ok"] is False
+    assert body["emailRegistration"]["error"] == "boom"
 
 
 # --- dao_members cache-refresh retry/backoff (2026-06-12: durability of the #45 port) ---
-import types as _types  # noqa: E402
+import types as _types
 
 
 def _refresh_settings(url="https://gas.example/exec", secret="s3cr3t"):
@@ -108,7 +157,9 @@ class _Resp:
 
 def test_cache_refresh_retries_then_succeeds(monkeypatch):
     monkeypatch.setattr(er, "get_settings", lambda: _refresh_settings())
-    monkeypatch.setattr(er, "_gas_json_ok", lambda r: getattr(r, "status_code", 0) == 200)
+    monkeypatch.setattr(
+        er, "_gas_json_ok", lambda r: getattr(r, "status_code", 0) == 200
+    )
     monkeypatch.setattr(er.time, "sleep", lambda *_: None)  # no real backoff in tests
     calls = {"n": 0}
 
@@ -140,8 +191,12 @@ def test_cache_refresh_exhausts_retries(monkeypatch):
 
 
 def test_cache_refresh_noop_when_env_unset(monkeypatch):
-    monkeypatch.setattr(er, "get_settings", lambda: _refresh_settings(url="", secret=""))
+    monkeypatch.setattr(
+        er, "get_settings", lambda: _refresh_settings(url="", secret="")
+    )
     calls = {"n": 0}
-    monkeypatch.setattr(er.requests, "get", lambda *a, **k: calls.update(n=calls["n"] + 1))
+    monkeypatch.setattr(
+        er.requests, "get", lambda *a, **k: calls.update(n=calls["n"] + 1)
+    )
     out = er._trigger_dao_members_cache_refresh()
     assert out["ok"] is False and "not set" in out["error"] and calls["n"] == 0
