@@ -13,6 +13,8 @@ meta_checkout / newsletter / email_agent / proxy / qr_code routers here.
 
 from __future__ import annotations
 
+import logging
+import sys
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -38,6 +40,40 @@ from .routes import (
 )
 
 
+def _configure_logging() -> None:
+    """Make app-namespace INFO visible on stderr without fighting uvicorn (KAN-233).
+
+    The pre-existing `email_registration timing` INFO line never reached journald: nothing
+    configured logging for this app, so with no handler on ROOT Python fell back to
+    ``logging.lastResort`` -- which emits only WARNING and above. Every app INFO was dropped.
+
+    Two traps this deliberately avoids:
+
+    * ``logging.basicConfig()`` only installs a handler when ROOT has none, so calling it
+      AFTER uvicorn has configured logging silently no-ops. We therefore set the app
+      logger's level explicitly (that is the part uvicorn never does for us) and only
+      install a root handler when ROOT genuinely has none.
+    * ``propagate = False`` would suppress duplicates, but it also hides the records from
+      pytest's ``caplog`` (which hooks ROOT) and from uvicorn's root handler. Records are
+      propagated instead; ancestor *logger* levels do not re-filter propagated records,
+      and the root handlers are NOTSET, so INFO passes.
+
+    Idempotent so repeated ``create_app()`` calls (tests, reload) don't stack handlers.
+    """
+    app_logger = logging.getLogger("dao_protocol")
+    if getattr(app_logger, "_dao_protocol_logging_configured", False):
+        return
+    app_logger.setLevel(logging.INFO)
+    root = logging.getLogger()
+    if not root.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
+        )
+        root.addHandler(handler)
+    app_logger._dao_protocol_logging_configured = True
+
+
 def _configure_bugsnag(settings: Settings) -> bool:
     """Configure Bugsnag if an API key is set. Empty key → no-op (SDK not even imported)."""
     if not settings.bugsnag_api_key:
@@ -54,6 +90,7 @@ def _configure_bugsnag(settings: Settings) -> bool:
 
 
 def create_app() -> FastAPI:
+    _configure_logging()
     settings = get_settings()
     app = FastAPI(
         title="TrueSight DAO protocol service",

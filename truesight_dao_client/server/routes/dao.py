@@ -16,6 +16,8 @@ import logging
 import os
 import re
 
+import time
+
 import httpx
 import requests
 from fastapi import APIRouter, BackgroundTasks, Request
@@ -376,6 +378,10 @@ async def check_digital_signature(signature: str = "") -> JSONResponse:
 
 @router.post("/dao/submit_contribution")
 async def submit_contribution(request: Request, background: BackgroundTasks) -> JSONResponse:
+    # KAN-233 per-stage timing. One dict threaded through the route and into
+    # email_registration, which emits the single `email_registration timing` line.
+    # Total-only timing cannot show which stage regressed, so the marks are per-stage.
+    stages: dict = {"request_parsed": time.monotonic()}
     form = await request.form()
     text = str(form.get("text") or "").strip()
     # Repeated ``attachment`` parts are supported (contract A, ordered pairing):
@@ -408,6 +414,7 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
             signature_verification = "error"
     else:
         signature_verification = "no_signature_format"
+    email_registration.mark_stage(stages, "sig_verify")
 
     # --- missing-signature guard (scoped to signature-requiring report forms) ---
     # A submission carrying a signed-report marker but no parseable signature
@@ -476,6 +483,7 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
             signature_verification=signature_verification,
             governor_authority=governor_authority,
             is_sentinel=is_sentinel)
+        email_registration.mark_stage(stages, "chatlog_append")
     except telegram_raw_log.AppendFailure as exc:
         # The intake row could NOT be appended and was verified absent on read-back.
         # Never report success for a submission we did not persist (that was the
@@ -559,7 +567,8 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
 
     # --- email onboarding ([EMAIL REGISTERED] / [EMAIL VERIFICATION]) ---
     if signature_verification == "success":
-        email_result = email_registration.handle_after_successful_verify(text, verification_result, background)
+        email_result = email_registration.handle_after_successful_verify(
+            text, verification_result, background, stages)
     else:
         email_result = None
 
