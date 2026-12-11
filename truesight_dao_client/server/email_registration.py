@@ -33,6 +33,15 @@ from .config import get_settings
 from .sheets import contributors_digital_signatures as cds
 
 logger = logging.getLogger("dao_protocol.email_registration")
+
+def mark_stage(stages: dict | None, name: str) -> None:
+    """Record a monotonic per-stage mark for the KAN-233 timing line.
+
+    Cheap enough to call unconditionally; a no-op when no collector is supplied so
+    non-HTTP callers and unit tests pay nothing.
+    """
+    if stages is not None:
+        stages[name] = time.monotonic()
 _DEFAULT_RETURN_URL = "https://truesightdao.github.io/dapp/create_signature.html"
 _RESEND_COOLDOWN_SECONDS = 60
 
@@ -41,6 +50,7 @@ def handle_after_successful_verify(
     text: str,
     verification_result: dict | None,
     background: BackgroundTasks | None = None,
+    stages: dict | None = None,
 ) -> dict:
     """Run the email onboarding side of a verified submission.
 
@@ -54,20 +64,31 @@ def handle_after_successful_verify(
     if not text or not (isinstance(verification_result, dict) and verification_result.get("success")):
         return {"applicable": False}
     started = time.monotonic()
+    stages = {} if stages is None else stages
     event = "EMAIL_VERIFICATION" if "[EMAIL VERIFICATION EVENT]" in text else "EMAIL_REGISTERED"
     try:
         if "[EMAIL REGISTERED EVENT]" in text:
-            out = {"applicable": True, **_process_registration(text, verification_result, background)}
+            out = {"applicable": True,
+                   **_process_registration(text, verification_result, background, stages)}
         elif "[EMAIL VERIFICATION EVENT]" in text:
-            out = {"applicable": True, **_process_verification(text, verification_result, background)}
+            out = {"applicable": True,
+                   **_process_verification(text, verification_result, background, stages)}
         else:
             return {"applicable": False}
     except Exception as exc:
         logger.error("email_registration error: %s", exc)
         return {"applicable": True, "ok": False, "event": event, "error": str(exc)}
+    mark_stage(stages, "done")
+    # Per-stage milliseconds measured from request entry. This is the KAN-233
+    # before/after evidence: `total_ms` alone cannot show WHICH stage stopped costing
+    # time, and cannot catch a regression in one of them.
+    marks = " ".join(
+        f"{name}_ms={int((ts - started) * 1000)}" for name, ts in stages.items()
+    )
     logger.info(
-        "email_registration timing event=%s total_ms=%d ok=%s deferred=%s",
-        event, int((time.monotonic() - started) * 1000), out.get("ok"), background is not None,
+        "email_registration timing event=%s total_ms=%d ok=%s deferred=%s %s",
+        event, int((time.monotonic() - started) * 1000), out.get("ok"),
+        background is not None, marks,
     )
     return out
 
@@ -113,7 +134,8 @@ def _parse_timestamp(ts: str) -> datetime | None:
     return None
 
 
-def _process_registration(text: str, vr: dict, background: BackgroundTasks | None = None) -> dict:
+def _process_registration(text: str, vr: dict, background: BackgroundTasks | None = None,
+                          stages: dict | None = None) -> dict:
     email = (_extract_field(text, "Email") or "").lower().strip()
     if not email or "@" not in email:
         return {"ok": False, "event": "EMAIL_REGISTERED", "error": "Invalid or missing email address."}
@@ -122,6 +144,7 @@ def _process_registration(text: str, vr: dict, background: BackgroundTasks | Non
         return {"ok": False, "event": "EMAIL_REGISTERED", "error": "Could not read digital signature from submission."}
 
     existing = cds.find_by_public_key(pk)
+    mark_stage(stages, "sheet_lookup")
     if existing:
         status = existing.get("status", "")
         if status == "ACTIVE":
@@ -186,6 +209,7 @@ def _process_registration(text: str, vr: dict, background: BackgroundTasks | Non
     vk = secrets.token_urlsafe(32)
     if not cds.append_pending_row(email, pk, vk):
         return {"ok": False, "event": "EMAIL_REGISTERED", "error": "Failed to append Contributors Digital Signatures row."}
+    mark_stage(stages, "row_append")
 
     return_url = _generation_source_url(text)
     if background is not None:
@@ -198,6 +222,7 @@ def _process_registration(text: str, vr: dict, background: BackgroundTasks | Non
                 "verification_email_sent": False, "skipped": False}
 
     gas = _trigger_verification_email(email, vk, return_url)
+    mark_stage(stages, "gas_call")
     if not gas.get("ok"):
         return {"ok": False, "event": "EMAIL_REGISTERED", "error": gas.get("error") or "Verification email could not be sent."}
 
@@ -210,7 +235,8 @@ def _process_registration(text: str, vr: dict, background: BackgroundTasks | Non
             "verification_email_sent": True, "skipped": False}
 
 
-def _process_verification(text: str, vr: dict, background: BackgroundTasks | None = None) -> dict:
+def _process_verification(text: str, vr: dict, background: BackgroundTasks | None = None,
+                          stages: dict | None = None) -> dict:
     pk = _pubkey_for_sheet(vr, text)
     vk = cds.normalize_verification_key(_extract_field(text, "Verification Key") or "")
     email = (_extract_field(text, "Email") or "").lower().strip()
@@ -218,6 +244,7 @@ def _process_verification(text: str, vr: dict, background: BackgroundTasks | Non
         return {"ok": False, "event": "EMAIL_VERIFICATION", "error": "Could not read digital signature or verification key."}
 
     result = cds.consume_verification(pk, vk, email or None)
+    mark_stage(stages, "consume_verification")
     outcome = result.get("outcome")
     if outcome == "activated":
         # Activation itself is complete once consume_verification returns. dao_members.json
