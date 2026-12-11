@@ -79,11 +79,15 @@ def handle_after_successful_verify(
         logger.error("email_registration error: %s", exc)
         return {"applicable": True, "ok": False, "event": event, "error": str(exc)}
     mark_stage(stages, "done")
-    # Per-stage milliseconds measured from request entry. This is the KAN-233
-    # before/after evidence: `total_ms` alone cannot show WHICH stage stopped costing
-    # time, and cannot catch a regression in one of them.
+    # Per-stage milliseconds measured from the EARLIEST mark, not from `started`.
+    # `started` is this handler's own entry, but the route records request_parsed /
+    # sig_verify / chatlog_append BEFORE calling us -- subtracting `started` made
+    # every one of those negative (seen in production: request_parsed_ms=-2578).
+    # The earliest mark IS request entry, which is what this line claims to measure;
+    # `total_ms` stays this handler's own duration so the two remain distinguishable.
+    base = min(stages.values()) if stages else started
     marks = " ".join(
-        f"{name}_ms={int((ts - started) * 1000)}" for name, ts in stages.items()
+        f"{name}_ms={max(0, int((ts - base) * 1000))}" for name, ts in stages.items()
     )
     logger.info(
         "email_registration timing event=%s total_ms=%d ok=%s deferred=%s %s",
