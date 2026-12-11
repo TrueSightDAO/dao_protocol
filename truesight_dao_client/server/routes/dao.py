@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 from .. import dispatch, email_registration
 from ... import validators
 from ..config import get_settings
-from ..crypto import verify
+from ..crypto import blind_index, verify
 from ..services import github_upload
 from ..sheets import contributors_digital_signatures as sigs
 from ..sheets import telegram_raw_log
@@ -374,6 +374,62 @@ async def check_digital_signature(signature: str = "") -> JSONResponse:
     return JSONResponse({"registered": False,
                          "error": "No matching contributor digital signature"},
                         status_code=404, headers=_ACAO)
+
+
+@router.post("/dao/my-trees-hash")
+async def my_trees_hash(request: Request) -> JSONResponse:
+    """KAN-236 -- resolve an owner email to the blind-index token naming their trees file.
+
+    Public POST with no signature BY DESIGN: the tree facts are already public in
+    ``lineage-assets/trees/<token>.json`` and the governor has accepted that the
+    email -> trees linkage is public record. The token is a peppered HMAC, so it cannot
+    be precomputed from a customer list and never reveals the address.
+
+    Accepts JSON ``{"email": ...}`` or form ``email=...``. Returns the token plus the
+    relative cache path so the page never has to encode the convention itself.
+
+    503 when no pepper is configured -- fail closed rather than publish a token that
+    matches no file and could be brute-forced.
+    """
+    email = ""
+    content_type = (request.headers.get("content-type") or "").lower()
+    try:
+        if "application/json" in content_type:
+            body = await request.json()
+            if isinstance(body, dict):
+                email = str(body.get("email") or "")
+        else:
+            form = await request.form()
+            email = str(form.get("email") or "")
+    except Exception:  # noqa: BLE001
+        return JSONResponse(
+            {"error": "invalid request body"}, status_code=400, headers=_ACAO
+        )
+
+    email = email.strip()
+    if not email or "@" not in email:
+        return JSONResponse(
+            {"error": "a valid email is required"}, status_code=400, headers=_ACAO
+        )
+
+    pepper = (get_settings().owner_email_pepper or "").strip()
+    if not pepper:
+        logger.error("my-trees-hash: OWNER_EMAIL_PEPPER not configured -- failing closed")
+        return JSONResponse(
+            {"error": "my-trees lookup is not configured on this server"},
+            status_code=503,
+            headers=_ACAO,
+        )
+
+    token = blind_index.compute_owner_email_hash(email, pepper)
+    if not token:
+        return JSONResponse(
+            {"error": "a valid email is required"}, status_code=400, headers=_ACAO
+        )
+
+    return JSONResponse(
+        {"token": token, "cache_path": f"trees/{token}.json"}, headers=_ACAO
+    )
 
 
 @router.post("/dao/submit_contribution")
