@@ -145,6 +145,12 @@ class Settings(BaseSettings):
     # middleware, zero overhead. `release_stage` defaults to `environment` above.
     bugsnag_api_key: str = ""
 
+    # Peppered blind index for owner emails (POST /dao/my-trees-hash, KAN-236). MUST be the
+    # same secret lineage-assets CI uses to build trees/<token>.json, else this endpoint
+    # hands out tokens that match no cache file. Empty -> fail closed (503); never emit a
+    # reversible unpeppered token. From DAO_PROTOCOL_OWNER_EMAIL_PEPPER.
+    owner_email_pepper: str = ""
+
     # Watermark GPS reader (A1.1, POST /dao/read_watermark_gps). A READ-ONLY helper the
     # DApp calls before signing when EXIF + navigator.geolocation are both empty. Bounded
     # so a slow/failed read can never block a submission: the DApp treats any non-"ok"
