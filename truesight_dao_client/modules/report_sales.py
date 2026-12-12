@@ -11,6 +11,13 @@ Note on name fields:
   the Agroverse QR codes sheet (Column U = Manager Name). The CLI does not
   yet validate against that live list; the operator is responsible for using
   the canonical manager name.
+
+Note on optional buyer fields:
+  "Owner email" and "Buyer Name" are OPTIONAL. A cash sale at a market has
+  often neither. When supplied they land in the "QR Code Sales" tab
+  (columns L and S) and "Owner email" also lands in the "Agroverse QR codes"
+  tab (column L) and "Buyer Name" in column AD. When omitted, those cells
+  stay blank -- nothing is invented.
 """
 import sys
 import warnings
@@ -20,7 +27,7 @@ from ..validators import qr_code_registered, strip_email_addresses
 
 _inner_main = build_event_cli(
     event_name='SALES EVENT',
-    canonical_labels=['Item', 'Sales price', 'Sold by', 'Cash proceeds collected by', 'Owner email', 'Stripe Session ID', 'Shipping Provider', 'Tracking number', 'Attached Filename', 'Submission Source'],
+    canonical_labels=['Item', 'Sales price', 'Sold by', 'Cash proceeds collected by', 'Owner email', 'Buyer Name', 'Stripe Session ID', 'Shipping Provider', 'Tracking number', 'Attached Filename', 'Submission Source'],
     dapp_page='report_sales.html',
     validators={
         'Item': qr_code_registered,
@@ -30,7 +37,13 @@ _inner_main = build_event_cli(
         'Cash proceeds collected by': strip_email_addresses,
     },
     defaults={'Submission Source': 'CLI'},
-    required_labels=['Owner email'],
+    # Mirror Edgar's catalog floor EXACTLY (events_catalog.json ->
+    # events["SALES EVENT"].required_fields). 'Owner email' and 'Buyer Name' are
+    # deliberately NOT here: most walk-in cacao buyers give neither, and the GAS
+    # writer is write-if-supplied for both, so an omitted field leaves the ledger
+    # cell blank instead of writing a placeholder. Keeping this list aligned with
+    # the catalog is what stops the two sides drifting apart again (KAN-261).
+    required_labels=['Item', 'Sales price', 'Sold by'],
 )
 
 
