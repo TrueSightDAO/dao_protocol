@@ -693,6 +693,7 @@
         "Cash proceeds collected by",
         "Owner email",
         "Buyer Name",
+        "Buyer Email",
         "Stripe Session ID",
         "Shipping Provider",
         "Tracking number",

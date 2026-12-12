@@ -13,11 +13,11 @@ Note on name fields:
   the canonical manager name.
 
 Note on optional buyer fields:
-  "Owner email" and "Buyer Name" are OPTIONAL. A cash sale at a market has
-  often neither. When supplied they land in the "QR Code Sales" tab
-  (columns L and S) and "Owner email" also lands in the "Agroverse QR codes"
-  tab (column L) and "Buyer Name" in column AD. When omitted, those cells
-  stay blank -- nothing is invented.
+  "Owner email", "Buyer Name" and "Buyer Email" are OPTIONAL. A cash sale at
+  a market often has none of them. When supplied they land in the "QR Code
+  Sales" tab as L = Owner email, S = Buyer Name, T = Buyer Email; on the
+  "Agroverse QR codes" tab, "Owner email" lands in column L and "Buyer Name"
+  in column AD. When omitted, those cells stay blank -- nothing is invented.
 """
 import sys
 import warnings
@@ -27,7 +27,7 @@ from ..validators import qr_code_registered, strip_email_addresses
 
 _inner_main = build_event_cli(
     event_name='SALES EVENT',
-    canonical_labels=['Item', 'Sales price', 'Sold by', 'Cash proceeds collected by', 'Owner email', 'Buyer Name', 'Stripe Session ID', 'Shipping Provider', 'Tracking number', 'Attached Filename', 'Submission Source'],
+    canonical_labels=['Item', 'Sales price', 'Sold by', 'Cash proceeds collected by', 'Owner email', 'Buyer Name', 'Buyer Email', 'Stripe Session ID', 'Shipping Provider', 'Tracking number', 'Attached Filename', 'Submission Source'],
     dapp_page='report_sales.html',
     validators={
         'Item': qr_code_registered,
