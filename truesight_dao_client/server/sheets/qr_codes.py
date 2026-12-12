@@ -18,8 +18,10 @@ from . import base
 SPREADSHEET_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 SHEET = "Agroverse QR codes"
 
-# Read through AE so `Tree Guardian Name` (AD) is reachable.
-READ_RANGE = "A:AE"
+# Read through AJ so `Tree Guardian Name` (AD) and `Tree Guardian Email` (AJ) are
+# both reachable. The tab is 36 columns; a narrower range silently returns '' for
+# the overflow fields instead of erroring.
+READ_RANGE = "A:AJ"
 
 # Canonical field -> accepted header labels (normalised: lower-cased, whitespace
 # collapsed). Aliases cover the embedded newlines and casing drift in the live sheet.
@@ -34,15 +36,39 @@ LABEL_ALIASES: dict[str, tuple[str, ...]] = {
     "farm": ("farm name",),
     "year": ("year",),
     "guardian_name": ("tree guardian name",),
+    "guardian_email": ("tree guardian email",),
+    "buyer_name": ("buyer name",),
+    "linked_plot_id": ("linked plot id",),
+    "tree_planted_plot_id": ("tree planted plot id",),
+    "tree_planted_plot_name": ("tree planted plot name",),
+    "tree_planted_farm_name": ("tree planted farm name",),
 }
 
-# Everything except guardian_name must be present, or we refuse to answer. A missing
-# owner column is a security matter: guessing it would silently defeat an ownership check.
-REQUIRED = tuple(f for f in LABEL_ALIASES if f != "guardian_name")
+# Optional columns: the provenance/guardian fields added to the tab over time. An old
+# sheet legitimately lacks them, and a missing one must read as '' (callers must not
+# guess) rather than fail the whole query. NOTE: owner_email is NOT here -- a missing
+# owner column is a security matter, because guessing it silently defeats an
+# ownership check.
+OPTIONAL = (
+    "guardian_name",
+    "guardian_email",
+    "buyer_name",
+    "linked_plot_id",
+    "tree_planted_plot_id",
+    "tree_planted_plot_name",
+    "tree_planted_farm_name",
+)
+
+REQUIRED = tuple(f for f in LABEL_ALIASES if f not in OPTIONAL)
 
 
 def _norm(label: object) -> str:
     return " ".join(str(label or "").replace("\n", " ").split()).lower()
+
+
+def _opt(row: int, cols: dict[str, int], field: str) -> str:
+    """Read an optional column, returning '' when the sheet lacks it."""
+    return base.cell(row, cols[field]) if field in cols else ""
 
 
 def resolve_columns(header_row: list) -> dict[str, int]:
@@ -164,11 +190,16 @@ def query(
                 "year": base.cell(row, cols["year"]),
                 "ledger_name": base.cell(row, cols["ledger_name"]),
                 # '' when the column is absent from the sheet -- callers must not guess.
-                "guardian_name": (
-                    base.cell(row, cols["guardian_name"])
-                    if "guardian_name" in cols
-                    else ""
-                ),
+                # guardian_email is the value the ownership gate compares against
+                # Owner Email (KAN-239); it must never be defaulted to the owner's own
+                # address, or a forged row would pass the check.
+                "guardian_name": _opt(row, cols, "guardian_name"),
+                "guardian_email": _opt(row, cols, "guardian_email"),
+                "buyer_name": _opt(row, cols, "buyer_name"),
+                "linked_plot_id": _opt(row, cols, "linked_plot_id"),
+                "tree_planted_plot_id": _opt(row, cols, "tree_planted_plot_id"),
+                "tree_planted_plot_name": _opt(row, cols, "tree_planted_plot_name"),
+                "tree_planted_farm_name": _opt(row, cols, "tree_planted_farm_name"),
                 "source_sheet": SHEET,
                 # Real sheet row (1-based, header is row 1) -- not the result ordinal,
                 # which mislabels provenance as soon as any filter skips a row.
