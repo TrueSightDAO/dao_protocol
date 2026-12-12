@@ -2,6 +2,12 @@
 
 Returns QR code records filtered by manager, owner, SKU (Currency), and status.
 Uses the QR-lookup service-account key (same as `qr_code_lookup.py`).
+
+Columns are resolved from the header row BY LABEL, never by position. The tab has
+grown from 22 to 31 columns; a hard-coded positional map silently rots and passes
+tests while pointing at the wrong data (a positional `COL_OWNER = 19` was reading
+`Product Image` at S instead of `Owner Email` at L, and the `A:V` read range could
+not even see `Tree Guardian Name` at AD). Resolving by label fails closed instead.
 """
 
 from __future__ import annotations
@@ -12,24 +18,66 @@ from . import base
 SPREADSHEET_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 SHEET = "Agroverse QR codes"
 
-# Column indices (1-based) per SCHEMA.md
-# A=1: QR Code, B=2: Status, C=3: Price, D=4: Product Image,
-# E=5: landing_page, F=6: farm name, G=7: state, H=8: country,
-# I=9: Currency (SKU), J=10: Year, K=11: Product Name, L=12: Product Description,
-# M=13: Onboarding Email Sent Date, N=14: Tree Planting Date,
-# O=15: Tree ID, P=16: Notarization URL, Q=17: Notarization Date,
-# R=18: Notarized By, S=19: Owner, T=20: Batch ID,
-# U=21: Manager Name (header has line break), V=22: Ledger Name
+# Read through AE so `Tree Guardian Name` (AD) is reachable.
+READ_RANGE = "A:AE"
 
-COL_QR_CODE = 1       # A
-COL_STATUS = 2        # B
-COL_SKU = 9           # I = Currency
-COL_OWNER = 19        # S
-COL_MANAGER = 21      # U = Manager Name (header has \n)
-COL_LEDGER_NAME = 22  # V
-COL_PRICE = 3         # C
-COL_FARM = 6          # F
-COL_YEAR = 10         # J
+# Canonical field -> accepted header labels (normalised: lower-cased, whitespace
+# collapsed). Aliases cover the embedded newlines and casing drift in the live sheet.
+LABEL_ALIASES: dict[str, tuple[str, ...]] = {
+    "qr_code": ("qr_code",),
+    "status": ("status",),
+    "currency": ("currency",),
+    "owner_email": ("owner email",),
+    "manager_name": ("manager name",),
+    "ledger_name": ("ledger name",),
+    "price": ("price",),
+    "farm": ("farm name",),
+    "year": ("year",),
+    "guardian_name": ("tree guardian name",),
+}
+
+# Everything except guardian_name must be present, or we refuse to answer. A missing
+# owner column is a security matter: guessing it would silently defeat an ownership check.
+REQUIRED = tuple(f for f in LABEL_ALIASES if f != "guardian_name")
+
+
+def _norm(label: object) -> str:
+    return " ".join(str(label or "").replace("\n", " ").split()).lower()
+
+
+def resolve_columns(header_row: list) -> dict[str, int]:
+    """Map canonical field -> 1-based column index using header labels.
+
+    Raises ValueError when a required label is absent or ambiguous (two columns
+    sharing one label) -- failing closed is the point of this function.
+    """
+    by_label: dict[str, list[int]] = {}
+    for idx0, raw in enumerate(header_row):
+        label = _norm(raw)
+        if label:
+            by_label.setdefault(label, []).append(idx0 + 1)
+
+    resolved: dict[str, int] = {}
+    errors: list[str] = []
+
+    for field, aliases in LABEL_ALIASES.items():
+        hits: list[int] = []
+        for alias in aliases:
+            found = by_label.get(alias, [])
+            if len(found) > 1:
+                errors.append(f"header {alias!r} is ambiguous (columns {found})")
+            elif found:
+                hits.append(found[0])
+
+        if not hits:
+            if field in REQUIRED:
+                errors.append(f"required column {field!r} not found in header")
+            continue
+        resolved[field] = hits[0]
+
+    if errors:
+        raise ValueError("; ".join(errors))
+    return resolved
 
 
 def _key() -> str:
@@ -51,14 +99,23 @@ def query(
     try:
         rows = base.get_values(
             SPREADSHEET_ID,
-            f"{base.quoted_prefix(SHEET)}!A:V",
+            f"{base.quoted_prefix(SHEET)}!{READ_RANGE}",
             key_path=_key(),
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - boundary: surface as structured error
         return [{"error": f"Failed to read sheet: {exc}"}]
 
-    # Skip header row (row 0)
-    data_rows = rows[1:] if rows else []
+    if not rows:
+        return [{"error": "Failed to read sheet: no rows returned"}]
+
+    header, data_rows = rows[0], rows[1:]
+
+    try:
+        cols = resolve_columns(header)
+    except ValueError as exc:
+        # Fail closed: report, never guess a column.
+        return [{"error": f"Column resolution failed: {exc}"}]
+
     results: list[dict] = []
 
     manager_lower = manager.lower().strip() if manager else None
@@ -66,18 +123,18 @@ def query(
     sku_lower = sku.lower().strip() if sku else None
     status_lower = status.lower().strip() if status else None
 
-    for row in data_rows:
+    for offset, row in enumerate(data_rows):
         if not row:
             continue
 
-        row_qr = base.cell(row, COL_QR_CODE)
+        row_qr = base.cell(row, cols["qr_code"])
         if not row_qr:
             continue
 
-        row_manager = base.cell(row, COL_MANAGER)
-        row_owner = base.cell(row, COL_OWNER)
-        row_sku = base.cell(row, COL_SKU)
-        row_status = base.cell(row, COL_STATUS)
+        row_manager = base.cell(row, cols["manager_name"])
+        row_owner = base.cell(row, cols["owner_email"])
+        row_sku = base.cell(row, cols["currency"])
+        row_status = base.cell(row, cols["status"])
 
         # Manager filter (substring, case-insensitive)
         if manager_lower and manager_lower not in row_manager.lower():
@@ -95,19 +152,29 @@ def query(
         if status_lower and row_status.lower().strip() != status_lower:
             continue
 
-        results.append({
-            "qr_code": row_qr,
-            "sku": row_sku,
-            "status": row_status,
-            "manager": row_manager,
-            "owner": row_owner,
-            "price": base.cell(row, COL_PRICE),
-            "farm": base.cell(row, COL_FARM),
-            "year": base.cell(row, COL_YEAR),
-            "ledger_name": base.cell(row, COL_LEDGER_NAME),
-            "source_sheet": SHEET,
-            "source_row": len(results) + 2,
-        })
+        results.append(
+            {
+                "qr_code": row_qr,
+                "sku": row_sku,
+                "status": row_status,
+                "manager": row_manager,
+                "owner": row_owner,
+                "price": base.cell(row, cols["price"]),
+                "farm": base.cell(row, cols["farm"]),
+                "year": base.cell(row, cols["year"]),
+                "ledger_name": base.cell(row, cols["ledger_name"]),
+                # '' when the column is absent from the sheet -- callers must not guess.
+                "guardian_name": (
+                    base.cell(row, cols["guardian_name"])
+                    if "guardian_name" in cols
+                    else ""
+                ),
+                "source_sheet": SHEET,
+                # Real sheet row (1-based, header is row 1) -- not the result ordinal,
+                # which mislabels provenance as soon as any filter skips a row.
+                "source_row": offset + 2,
+            }
+        )
 
         if len(results) >= limit:
             break
