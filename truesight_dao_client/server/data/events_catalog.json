@@ -685,13 +685,14 @@
     },
     "SALES EVENT": {
       "category": "Inventory & Supply Chain",
-      "description": "Record a QR-coded product sale",
+      "description": "Record a QR-coded product sale. 'Owner email' and 'Buyer Name' are optional -- a cash sale frequently has neither.",
       "canonical_labels": [
         "Item",
         "Sales price",
         "Sold by",
         "Cash proceeds collected by",
         "Owner email",
+        "Buyer Name",
         "Stripe Session ID",
         "Shipping Provider",
         "Tracking number",
