@@ -1,4 +1,9 @@
-"""Tests for the order-sync audit-log (PR6b). Stripe + checkout-log mocked — no network."""
+"""Tests for the order-sync audit-log (PR6b + KAN-274 full-row parity).
+
+Stripe and the checkout-log sheet are mocked — no network, no sheet writes. The parity
+fixture is a SANITIZED two-bar order shaped like the real one KAN-274 was filed against:
+the repo must never carry a real buyer's name, email or address.
+"""
 
 from __future__ import annotations
 
@@ -13,45 +18,238 @@ from truesight_dao_client.server.sheets import stripe_checkout_log
 
 client = TestClient(create_app())
 
+SKU = "8 Ounce Package Kraft Pouch CP340992735BR"
+ADDRESS = SimpleNamespace(
+    line1="1 Test Way",
+    line2=None,
+    city="Testville",
+    state="CA",
+    postal_code="90001",
+    country="US",
+)
+FLAT_ADDRESS = "1 Test Way, Testville, CA, 90001, US"
 
-def _session(metadata, *, amount_total=5000, currency="usd", livemode=True, item_desc="[TBM] — Donation"):
-    line_items = SimpleNamespace(data=[SimpleNamespace(description=item_desc, price=None)])
-    charge = SimpleNamespace(amount=amount_total, balance_transaction="bt_1")
+
+def _item(description, quantity=1):
+    return SimpleNamespace(description=description, quantity=quantity, price=None)
+
+
+def _session(
+    metadata,
+    *,
+    items=None,
+    amount_total=5459,
+    amount_subtotal=5459,
+    currency="usd",
+    livemode=True,
+    fee_cents=194,
+    shipping_details=None,
+    shipping=None,
+    shipping_options=None,
+    shipping_rate=None,
+):
+    charge = SimpleNamespace(balance_transaction=SimpleNamespace(fee=fee_cents))
     return SimpleNamespace(
-        id="cs_live_1", metadata=metadata, amount_total=amount_total, currency=currency,
-        livemode=livemode, line_items=line_items, customer_details={"name": "Donor"},
+        id="cs_live_test_kan274",
+        metadata=metadata,
+        amount_total=amount_total,
+        amount_subtotal=amount_subtotal,
+        currency=currency,
+        livemode=livemode,
+        created=1765657278,
+        payment_status="paid",
+        customer_email="buyer@example.com",
+        customer_details={"name": "Test Buyer", "email": "buyer@example.com"},
+        line_items=SimpleNamespace(data=items if items is not None else [_item(SKU)]),
         payment_intent=SimpleNamespace(charges=SimpleNamespace(data=[charge])),
+        shipping_details=shipping_details,
+        shipping=shipping,
+        shipping_options=shipping_options or [],
+        shipping_rate=shipping_rate,
     )
 
 
-def test_ledger_tagged_creates_record(monkeypatch):
-    monkeypatch.setattr(stripe_client, "retrieve_session_full", lambda sid: _session({"ledger": "TBM"}))
-    monkeypatch.setattr(stripe_client, "retrieve_balance_transaction", lambda bt: SimpleNamespace(fee=175))
+def _two_bar_order():
+    """Two $27-ish bars + $6.52 shipping — the KAN-274 shape, sanitized."""
+    return _session(
+        {"ledger": "AGL4"},
+        items=[_item(SKU), _item(SKU)],
+        amount_total=6111,
+        amount_subtotal=5459,
+        fee_cents=194,
+        shipping_details=SimpleNamespace(name="Test Buyer", address=ADDRESS),
+        shipping_options=[
+            SimpleNamespace(
+                shipping_amount=652,
+                shipping_rate=SimpleNamespace(display_name="UPS Ground"),
+            )
+        ],
+    )
+
+
+# ── row parity ───────────────────────────────────────────────────────────────
+
+
+def test_full_row_matches_apps_script():
+    """A–N match `saveOrderToSheet`: all items, qty, address, cost, fee, provider."""
+    row = order_sync.build_row(_two_bar_order())
+    assert row[0].endswith("Z") and "T" in row[0]  # ISO timestamp like toISOString()
+    assert row[1:] == [
+        "Test Buyer",
+        "cs_live_test_kan274",
+        "",
+        "",
+        f"{SKU} (x1), {SKU} (x1)",
+        2,
+        61.11,
+        "USD",
+        FLAT_ADDRESS,
+        "6.52",
+        "1.94",
+        "UPS Ground",
+        "",
+    ]
+
+
+def test_multi_item_quantities_and_no_provider():
+    session = _session(
+        {"ledger": "AGL4"},
+        items=[_item("Bar", 2), _item("Pouch", 3)],
+        amount_total=12000,
+        amount_subtotal=10000,
+        fee_cents=398,
+    )
+    row = order_sync.build_row(session)
+    assert row[5] == "Bar (x2), Pouch (x3)"
+    assert row[6] == 5
+    assert row[9] == ""  # no shipping address on the session
+    assert row[10] == "20.00"
+    assert row[12] == ""  # no shipping provider discoverable
+
+
+def test_no_line_items_falls_back_to_product():
+    session = _session(
+        {"ledger": "AGL4"}, items=[], amount_total=2500, amount_subtotal=2500
+    )
+    row = order_sync.build_row(session)
+    assert row[5] == "Product"
+    assert row[6] == 1
+    assert row[10] == "0.00"
+
+
+def test_flat_shipping_address_dict_is_formatted():
+    session = _session(
+        {"ledger": "AGL4"},
+        shipping=SimpleNamespace(
+            address={
+                "line1": "9 Other St",
+                "line2": "Unit 4",
+                "city": "Elsewhere",
+                "state": "NY",
+                "postal_code": "10001",
+                "country": "US",
+            }
+        ),
+    )
+    assert (
+        order_sync.build_row(session)[9]
+        == "9 Other St, Unit 4, Elsewhere, NY, 10001, US"
+    )
+
+
+# ── sync behaviour ──────────────────────────────────────────────────────────
+
+
+def test_sync_writes_full_row_and_notifies(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(
+        stripe_client, "retrieve_session_full", lambda sid: _two_bar_order()
+    )
     monkeypatch.setattr(stripe_checkout_log, "record_exists", lambda sid: False)
-    captured = {}
-    monkeypatch.setattr(stripe_checkout_log, "append_record", lambda **k: captured.update(k) or True)
-    assert order_sync.sync("cs_live_1") == {"status": "created"}
-    assert captured["items"] == "[TBM] — Donation"
-    assert captured["amount"] == 50.0
-    assert captured["environment"] == "PRODUCTION"
-    assert captured["stripe_fee_cents"] == 175
+    monkeypatch.setattr(
+        stripe_checkout_log,
+        "append_record",
+        lambda row, environment=None: (
+            sent.update(row=row, environment=environment) or True
+        ),
+    )
+    monkeypatch.setattr(
+        order_sync.order_notification,
+        "send_order_notification",
+        lambda **kwargs: sent.update(notified=kwargs) or "sent",
+    )
+    assert order_sync.sync("cs_live_test_kan274") == {"status": "created"}
+    assert sent["environment"] == "PRODUCTION"
+    assert sent["row"][2] == "cs_live_test_kan274"
+    assert sent["row"][7] == 61.11
+    assert sent["notified"]["amount_total"] == 61.11
+    assert sent["notified"]["shipping_cost"] == 6.52
+
+
+def test_record_exists_rechecked_before_append(monkeypatch):
+    """Second dedup check: a session written between the checks is never double-appended."""
+    seen = {"n": 0}
+
+    def _exists(session_id):
+        seen["n"] += 1
+        return seen["n"] > 1
+
+    appended = {}
+    monkeypatch.setattr(
+        stripe_client, "retrieve_session_full", lambda sid: _two_bar_order()
+    )
+    monkeypatch.setattr(stripe_checkout_log, "record_exists", _exists)
+    monkeypatch.setattr(
+        stripe_checkout_log,
+        "append_record",
+        lambda **kwargs: appended.update(kwargs) or True,
+    )
+    assert order_sync.sync("cs_x") == {"status": "already_exists"}
+    assert appended == {}
 
 
 def test_meta_channel_skipped(monkeypatch):
-    monkeypatch.setattr(stripe_client, "retrieve_session_full",
-                        lambda sid: _session({"channel": "meta", "wix_products": "p:1"}))
+    monkeypatch.setattr(
+        stripe_client,
+        "retrieve_session_full",
+        lambda sid: _session({"channel": "meta", "wix_products": "p:1"}),
+    )
     assert order_sync.sync("cs_x")["status"] == "skipped"
 
 
 def test_untagged_skipped(monkeypatch):
-    monkeypatch.setattr(stripe_client, "retrieve_session_full", lambda sid: _session({}))
+    monkeypatch.setattr(
+        stripe_client, "retrieve_session_full", lambda sid: _session({})
+    )
     assert order_sync.sync("cs_x")["status"] == "skipped"
 
 
 def test_duplicate_already_exists(monkeypatch):
-    monkeypatch.setattr(stripe_client, "retrieve_session_full", lambda sid: _session({"ledger": "AGL15"}))
+    monkeypatch.setattr(
+        stripe_client,
+        "retrieve_session_full",
+        lambda sid: _session({"ledger": "AGL15"}),
+    )
     monkeypatch.setattr(stripe_checkout_log, "record_exists", lambda sid: True)
     assert order_sync.sync("cs_x") == {"status": "already_exists"}
+
+
+def test_notification_is_skipped_when_unconfigured():
+    from truesight_dao_client.server.services import order_notification
+
+    result = order_notification.send_order_notification(
+        session=_two_bar_order(),
+        customer_name="Test Buyer",
+        customer_email="buyer@example.com",
+        items="x",
+        total_quantity=1,
+        amount_total=1.0,
+        shipping_cost=0.0,
+        shipping_address="",
+        stripe_fee=0.0,
+        currency="USD",
+    )
+    assert result == "skipped"
 
 
 def test_route_requires_session_id():
@@ -59,6 +257,8 @@ def test_route_requires_session_id():
 
 
 def test_route_delegates(monkeypatch):
-    monkeypatch.setattr(order_sync, "sync", lambda sid: {"status": "created", "sid": sid})
+    monkeypatch.setattr(
+        order_sync, "sync", lambda sid: {"status": "created", "sid": sid}
+    )
     r = client.post("/stripe/order_sync?session_id=cs_abc")
     assert r.status_code == 200 and r.json() == {"status": "created", "sid": "cs_abc"}
