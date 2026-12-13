@@ -15,7 +15,7 @@ import pytest
 
 from truesight_dao_client.server.sheets import base, qr_codes
 
-# Verbatim header row, columns A..AE (31 columns), captured from the live tab.
+# Verbatim header row, columns A..AJ (36 columns), captured from the live tab.
 LIVE_HEADER = [
     "qr_code",
     "landing_page",
@@ -48,11 +48,16 @@ LIVE_HEADER = [
     "Linked Plot ID",
     "Tree Guardian Name",
     "Tree ID",
+    "Tree Planted Plot ID",
+    "Tree Planted Plot Name",
+    "Tree Planted Farm Name",
+    "Buyer Name",
+    "Tree Guardian Email",
 ]
 
 
-def test_live_header_is_31_columns():
-    assert len(LIVE_HEADER) == 31
+def test_live_header_is_36_columns():
+    assert len(LIVE_HEADER) == 36
 
 
 def test_resolve_columns_maps_every_field_to_the_real_column():
@@ -68,6 +73,12 @@ def test_resolve_columns_maps_every_field_to_the_real_column():
         "farm": 5,  # E
         "year": 8,  # H
         "guardian_name": 30,  # AD
+        "guardian_email": 36,  # AJ
+        "buyer_name": 35,  # AI
+        "linked_plot_id": 29,  # AC
+        "tree_planted_plot_id": 32,  # AF
+        "tree_planted_plot_name": 33,  # AG
+        "tree_planted_farm_name": 34,  # AH
     }
 
 
@@ -84,7 +95,7 @@ def test_guardian_name_is_AD_and_within_the_read_range():
     assert cols["guardian_name"] == 30
     assert LIVE_HEADER[cols["guardian_name"] - 1] == "Tree Guardian Name"
     # A:V (22) could never reach column 30 -- the range must cover AD.
-    assert qr_codes.READ_RANGE == "A:AE"
+    assert qr_codes.READ_RANGE == "A:AJ"
 
 
 def test_header_newlines_and_case_are_normalised():
@@ -150,6 +161,11 @@ def _row(**over):
         "Linked Plot ID": "",
         "Tree Guardian Name": "",
         "Tree ID": "",
+        "Tree Planted Plot ID": "",
+        "Tree Planted Plot Name": "",
+        "Tree Planted Farm Name": "",
+        "Buyer Name": "",
+        "Tree Guardian Email": "",
     }
     values.update(over)
     return [values[h] for h in LIVE_HEADER]
@@ -191,6 +207,43 @@ def test_query_owner_filter_does_not_match_product_image_url(fake_sheet):
     assert res[0]["owner"] == "buyer@example.com"
 
 
+def test_query_surfaces_guardian_email(fake_sheet):
+    """Col AJ (Tree Guardian Email) must reach the caller, distinct from owner.
+
+    The guardian email is WHO GETS NOTIFIED about the tree; owner email is who
+    BOUGHT it. KAN-251's write path (step 3) compares the signer's email against
+    this value, so losing it in the projection would silently make every naming
+    request look unauthorised.
+    """
+    fake_sheet["rows"] = [
+        LIVE_HEADER,
+        _row(
+            **{
+                "qr_code": "QR1",
+                "Owner Email": "buyer@example.com",
+                "Tree Guardian Email": "kid@example.com",
+            }
+        ),
+    ]
+    res = qr_codes.query(owner="buyer@example.com")
+    assert res[0]["guardian_email"] == "kid@example.com"
+    assert res[0]["owner"] == "buyer@example.com"
+
+
+def test_guardian_email_does_not_fall_back_to_owner(fake_sheet):
+    """Empty AJ must stay empty -- never silently default to the owner.
+
+    A fallback here would make an unset guardian email read as "the buyer" and
+    let a mismatched signer pass the ownership check.
+    """
+    fake_sheet["rows"] = [
+        LIVE_HEADER,
+        _row(**{"qr_code": "QR1", "Owner Email": "buyer@example.com"}),
+    ]
+    res = qr_codes.query(owner="buyer@example.com")
+    assert res[0]["guardian_email"] == ""
+
+
 def test_query_surfaces_guardian_name(fake_sheet):
     fake_sheet["rows"] = [
         LIVE_HEADER,
@@ -225,3 +278,33 @@ def test_query_fails_closed_when_a_required_column_is_missing(fake_sheet):
     assert "owner_email" in res[0]["error"]
     # Never silently return rows when the owner column cannot be identified.
     assert all("qr_code" not in r for r in res)
+
+
+def test_guardian_email_is_AJ_and_within_the_read_range():
+    """AJ is the value the ownership gate compares to Owner Email (KAN-239).
+
+    If READ_RANGE stops short of AJ, every row reads guardian_email='' and the
+    gate fails closed with a confusing "not linked to your email" -- so pin both.
+    """
+    cols = qr_codes.resolve_columns(LIVE_HEADER)
+    assert cols["guardian_email"] == 36
+    assert LIVE_HEADER[cols["guardian_email"] - 1] == "Tree Guardian Email"
+
+
+def test_guardian_email_is_optional_but_never_defaulted():
+    """A sheet without AJ must read '' -- never the owner's own address.
+
+    Defaulting to owner_email would make a forged row pass the ownership check,
+    which is exactly the defect KAN-239 exists to prevent.
+    """
+    broken = [h for h in LIVE_HEADER if h != "Tree Guardian Email"]
+    cols = qr_codes.resolve_columns(broken)
+    assert "guardian_email" not in cols
+    # And the helper returns '' rather than falling back to another column.
+    assert qr_codes._opt(2, cols, "guardian_email") == ""
+
+
+def test_owner_email_stays_required():
+    """Making AJ optional must not weaken the owner column to optional."""
+    assert "owner_email" in qr_codes.REQUIRED
+    assert "guardian_email" not in qr_codes.REQUIRED
