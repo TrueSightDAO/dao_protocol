@@ -99,6 +99,14 @@ def retrieve_balance_transaction(bt_id: str):
     return s.BalanceTransaction.retrieve(bt_id)
 
 
+def retrieve_shipping_rate(rate_id: str):
+    """One shipping rate, for col M (shipping provider). None when Stripe is unconfigured."""
+    s = _stripe()
+    if s is None:
+        return None
+    return s.ShippingRate.retrieve(rate_id)
+
+
 def retrieve_session_full(session_id: str):
     """For the order-sync audit log: expand line items + payment intent/charges (for fee)."""
     s = _stripe()

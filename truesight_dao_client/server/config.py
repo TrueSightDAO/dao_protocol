@@ -113,6 +113,20 @@ class Settings(BaseSettings):
     # DAO_PROTOCOL_STRIPE_WEBHOOK_SECRET (box .env). Empty → webhook verification will fail.
     stripe_webhook_secret: str = ""
 
+    # KAN-274: the admin "New order received!" notification the Stripe order-sync audit log
+    # sends (parity with the Apps Script `sendOrderNotificationEmail`). The Apps Script
+    # hard-codes its recipient; nothing is hard-coded here — leave these unset and the
+    # notification is skipped and logged (the audit row is still written).
+    # From DAO_PROTOCOL_ORDER_NOTIFICATION_EMAIL + DAO_PROTOCOL_SMTP_{HOST,PORT,USER,PASSWORD,FROM,STARTTLS,TIMEOUT_S}.
+    order_notification_email: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
+    smtp_timeout_s: float = 20.0
+
     # GitHub PAT for /dao attachment uploads to TrueSightDAO repos (DAO_PROTOCOL_GITHUB_PAT).
     github_pat: str = ""
 
