@@ -1,5 +1,5 @@
 {
-  "version": 12,
+  "version": 13,
   "description": "Canonical DAO event catalog — single source of truth for event types, labels, and validation. Served by Edgar at GET /events-catalog. Used by Sophia autopilot and server-side dispatch.",
   "events": {
     "ASSET RECEIPT EVENT": {
@@ -598,12 +598,15 @@
     },
     "QR CODE UPDATE EVENT": {
       "category": "QR Code Operations",
-      "description": "Update QR code metadata (status, email, manager name). NOTE: the GAS regex expects 'Associated Member' (with 'd') — the DApp UI label 'Associate Member' does NOT match. Always use 'Associated Member' in submissions.",
+      "description": "Update QR code metadata (status, email, manager name, tree guardian name/email, buyer name). NOTE: the GAS regex expects 'Associated Member' (with 'd') — the DApp UI label 'Associate Member' does NOT match. Always use 'Associated Member' in submissions.",
       "canonical_labels": [
         "QR Code",
         "Associated Member",
         "New Status",
         "New Email",
+        "Tree Guardian Name",
+        "Tree Guardian Email",
+        "Buyer Name",
         "Stripe Session ID",
         "Shipping Provider",
         "Tracking Number"
