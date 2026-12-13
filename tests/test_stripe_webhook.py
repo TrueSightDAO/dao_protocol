@@ -21,7 +21,7 @@ class _FakeStripeEvent:
     """Mimics stripe's StripeObject: str() yields JSON, as the real class does.
 
     ``verify_and_parse`` normalises via ``json.loads(str(event_obj))``, so the stub
-    must serialise — a bare SimpleNamespace would not, and the test would be
+    must serialise -- a bare SimpleNamespace would not, and the test would be
     exercising a code path production never takes.
     """
 
@@ -32,12 +32,16 @@ class _FakeStripeEvent:
         return json.dumps(self._payload)
 
 
+class SignatureVerificationError(Exception):
+    """Stand-in matched by class NAME (the module avoids importing stripe.error)."""
+
+
 def _settings(secret="whsec_test"):
     return SimpleNamespace(stripe_webhook_secret=secret)
 
 
 @pytest.fixture(autouse=True)
- def _secret(monkeypatch):
+def _secret(monkeypatch):
     monkeypatch.setattr(stripe_webhook, "get_settings", lambda: _settings())
 
 
@@ -69,7 +73,7 @@ def test_bad_signature_is_400(monkeypatch):
     import stripe
 
     def _boom(**kwargs):
-        raise stripe.error.SignatureVerificationError("bad", "sig")
+        raise SignatureVerificationError("bad")
 
     monkeypatch.setattr(stripe.Webhook, "construct_event", _boom)
     event, err = stripe_webhook.verify_and_parse(b"{}", "t=1,v1=bad")
@@ -208,14 +212,10 @@ def test_handler_exception_does_not_stop_other_handlers(monkeypatch):
     monkeypatch.setattr(stripe_webhook.order_sync, "sync", _boom)
     wrote = {}
     monkeypatch.setattr(
-        stripe_webhook,
-        "write_subscription_row",
-        lambda **kw: wrote.update(kw),
+        stripe_webhook, "write_subscription_row", lambda **kw: wrote.update(kw)
     )
     assert (
-        stripe_webhook.dispatch(
-            _event(obj={"id": "cs_1", "subscription": "sub_1"})
-        )
+        stripe_webhook.dispatch(_event(obj={"id": "cs_1", "subscription": "sub_1"}))
         is True
     )
     assert wrote["subscription_id"] == "sub_1"
