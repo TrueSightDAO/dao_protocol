@@ -1,11 +1,12 @@
 """Admin "New order received!" notification — parity with the Apps Script
 `sendOrderNotificationEmail` in `agroverse_shop_checkout.js` (KAN-274).
 
-The Apps Script hard-codes `to: 'garyjob@agroverse.shop'`. Nothing is hard-coded here: the
-recipient and the SMTP credentials come from config (`DAO_PROTOCOL_ORDER_NOTIFICATION_EMAIL`,
-`DAO_PROTOCOL_SMTP_*`). When they are unset the notification is SKIPPED and logged — by then
-the audit row is already written, so a missing mailer must never fail the sync (GAS wraps the
-same call in try/catch for exactly that reason).
+The Apps Script hard-codes its `to:` header to the admin address hard-coded in the Apps
+Script. Nothing is hard-coded here: the recipient and the SMTP credentials come from config
+(`DAO_PROTOCOL_ORDER_NOTIFICATION_EMAIL`, `DAO_PROTOCOL_SMTP_*`). When they are unset the
+notification is SKIPPED and logged — by then the audit row is already written, so a missing
+mailer must never fail the sync (the Apps Script wraps the same call in try/catch for exactly
+that reason).
 """
 
 from __future__ import annotations
