@@ -47,6 +47,7 @@ def _session(
     shipping=None,
     shipping_options=None,
     shipping_rate=None,
+    payment_status="paid",
 ):
     charge = SimpleNamespace(balance_transaction=SimpleNamespace(fee=fee_cents))
     return SimpleNamespace(
@@ -57,7 +58,7 @@ def _session(
         currency=currency,
         livemode=livemode,
         created=1765657278,
-        payment_status="paid",
+        payment_status=payment_status,
         customer_email="buyer@example.com",
         customer_details={"name": "Test Buyer", "email": "buyer@example.com"},
         line_items=SimpleNamespace(data=items if items is not None else [_item(SKU)]),
@@ -250,6 +251,92 @@ def test_notification_is_skipped_when_unconfigured():
         currency="USD",
     )
     assert result == "skipped"
+
+
+def _wire(monkeypatch, session, exists=False):
+    """Point sync() at a fake Stripe session and capture any sheet/email side effects."""
+    sent: dict = {}
+    monkeypatch.setattr(stripe_client, "retrieve_session_full", lambda sid: session)
+    monkeypatch.setattr(stripe_checkout_log, "record_exists", lambda sid: exists)
+    monkeypatch.setattr(
+        stripe_checkout_log,
+        "append_record",
+        lambda row, environment=None: sent.update(row=row) or True,
+    )
+    monkeypatch.setattr(
+        order_sync.order_notification,
+        "send_order_notification",
+        lambda **kwargs: sent.update(notified=kwargs) or "sent",
+    )
+    return sent
+
+
+def _unpaid_two_bar_order():
+    """checkout.session.completed for an async payment method: not paid yet."""
+    return _session(
+        {"ledger": "AGL4"},
+        items=[_item(SKU), _item(SKU)],
+        amount_total=6111,
+        amount_subtotal=5459,
+        payment_status="unpaid",
+    )
+
+
+def test_unpaid_session_is_not_written(monkeypatch):
+    """An append-only row for an unpaid session could never be corrected later."""
+    sent = _wire(monkeypatch, _unpaid_two_bar_order())
+    assert order_sync.sync("cs_live_test_kan274") == {
+        "status": "skipped",
+        "reason": "unpaid",
+    }
+    assert sent == {}  # no sheet write, no email
+
+
+def test_unpaid_then_paid_writes_the_row(monkeypatch):
+    """The paid event that follows carries the SAME id and must still write.
+
+    This is why unpaid is SKIPPED and not raised: skipping leaves the col-C slot
+    free, so the async_payment_succeeded pass still appends.
+    """
+    state = {"paid": False}
+    monkeypatch.setattr(
+        stripe_client,
+        "retrieve_session_full",
+        lambda sid: _two_bar_order() if state["paid"] else _unpaid_two_bar_order(),
+    )
+    monkeypatch.setattr(stripe_checkout_log, "record_exists", lambda sid: False)
+    written: list = []
+    monkeypatch.setattr(
+        stripe_checkout_log,
+        "append_record",
+        lambda row, environment=None: written.append(environment) or True,
+    )
+    monkeypatch.setattr(
+        order_sync.order_notification, "send_order_notification", lambda **k: "sent"
+    )
+
+    assert order_sync.sync("cs_live_test_kan274")["reason"] == "unpaid"
+    assert written == []
+
+    state["paid"] = True
+    assert order_sync.sync("cs_live_test_kan274") == {"status": "created"}
+    assert written == ["PRODUCTION"]
+
+
+def test_missing_payment_status_is_not_written(monkeypatch):
+    """Fail closed: an absent payment_status is not evidence of payment."""
+    session = _session({"ledger": "AGL4"}, payment_status="")
+    sent = _wire(monkeypatch, session)
+    assert order_sync.sync("cs_x")["status"] == "skipped"
+    assert sent == {}
+
+
+def test_webhook_dispatches_async_payment_succeeded():
+    """The async success event must reach the same order-sync handler."""
+    from truesight_dao_client.server.routes import stripe_webhook
+
+    handlers = stripe_webhook.HANDLERS["checkout.session.async_payment_succeeded"]
+    assert handlers == (stripe_webhook._handle_checkout_session_completed,)
 
 
 def test_route_requires_session_id():

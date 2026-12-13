@@ -248,6 +248,24 @@ def sync(session_id: str) -> dict:
     if stripe_checkout_log.record_exists(session_id):
         return {"status": "already_exists"}
 
+    # Assert the session is actually PAID before writing. The audit tab is
+    # APPEND-ONLY and dedups on col C, so a row written for an unpaid session can
+    # never be corrected by a later event: the paid state would be silently lost.
+    # `checkout.session.completed` is NOT proof of payment -- with asynchronous
+    # payment methods it fires with payment_status "unpaid" and the money arrives
+    # later via checkout.session.async_payment_succeeded, which carries the SAME
+    # session id. Skipping (not raising) also leaves the col-C slot free, so the
+    # paid event still writes the row when it lands.
+    payment_status = str(getattr(session, "payment_status", "") or "").strip().lower()
+    if payment_status != "paid":
+        logger.warning(
+            "[order-sync] %s is not paid (payment_status=%r); not writing an "
+            "append-only audit row yet",
+            session_id,
+            payment_status or None,
+        )
+        return {"status": "skipped", "reason": "unpaid"}
+
     row = build_row(session)
     environment = _environment_label(session)
 

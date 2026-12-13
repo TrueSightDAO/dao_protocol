@@ -173,6 +173,11 @@ HANDLERS = {
         _handle_checkout_session_completed,
         _handle_checkout_subscription,
     ),
+    # An asynchronous payment method confirms AFTER checkout.session.completed,
+    # with the same session id and payment_status "paid" by then. The order-sync
+    # path skips unpaid sessions, so this is the event that actually writes the
+    # row for those orders.
+    "checkout.session.async_payment_succeeded": (_handle_checkout_session_completed,),
     "invoice.paid": (_handle_invoice_paid,),
     "invoice.payment_succeeded": (_handle_invoice_paid,),
     "invoice.payment_failed": (_handle_invoice_failed,),
