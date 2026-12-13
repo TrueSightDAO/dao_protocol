@@ -492,7 +492,9 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
     if signature_verification == "success" and "[QR CODE UPDATE EVENT]" in text:
         try:
             label = validators.GUARDIAN_EMAIL_LABEL
+            name_label = validators.GUARDIAN_NAME_LABEL
             guardian_email = _extract_field(text, label)
+            guardian_name = _extract_field(text, name_label)
             # A placeholder is how a client says "leave the stored address
             # alone" -- it is not a value to validate.
             if guardian_email and not guardian_email.startswith("--"):
@@ -508,6 +510,11 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                         ""
                         if not guardian_email or guardian_email.startswith("--")
                         else guardian_email
+                    ),
+                    name_label: (
+                        ""
+                        if not guardian_name or guardian_name.startswith("--")
+                        else guardian_name
                     ),
                 },
                 signer_email,
