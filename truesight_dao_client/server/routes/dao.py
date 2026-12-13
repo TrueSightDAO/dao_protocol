@@ -485,6 +485,40 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                        "not recorded."},
             status_code=400, headers=_ACAO)
 
+    # --- [QR CODE UPDATE EVENT] validation + KAN-239 ownership gate ---
+    # Only run once the signature actually verified: an unverified payload has
+    # no trustworthy signer, and gating on an unverified identity would report
+    # an "ownership" failure for what is really a signature failure.
+    if signature_verification == "success" and "[QR CODE UPDATE EVENT]" in text:
+        try:
+            label = validators.GUARDIAN_EMAIL_LABEL
+            guardian_email = _extract_field(text, label)
+            # A placeholder is how a client says "leave the stored address
+            # alone" -- it is not a value to validate.
+            if guardian_email and not guardian_email.startswith("--"):
+                validators.guardian_email_format(guardian_email)
+
+            pk = (verification_result or {}).get("public_key", "")
+            entry = sigs.find_by_public_key(pk) if pk else None
+            signer_email = entry.get("email", "").strip() if entry else ""
+            validators.qr_update_ownership_gate(
+                {
+                    "QR Code": _extract_field(text, "QR Code") or "",
+                    label: (
+                        ""
+                        if not guardian_email or guardian_email.startswith("--")
+                        else guardian_email
+                    ),
+                },
+                signer_email,
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                {"error": "qr_update_rejected", "detail": str(exc)},
+                status_code=400,
+                headers=_ACAO,
+            )
+
     # --- QR dedup for SALES EVENT (sheet-based, reversible) ---
     if signature_verification == "success" and "[SALES EVENT]" in text:
         qr = _extract_field(text, "QR Code")

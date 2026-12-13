@@ -631,6 +631,94 @@ def qr_code_registered(value: str) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# [QR CODE UPDATE EVENT] -- Tree Guardian Email (KAN-251)
+# ---------------------------------------------------------------------------
+_GUARDIAN_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+GUARDIAN_EMAIL_LABEL = "Tree Guardian Email"
+
+# Labels whose change may only be authorised by the QR code's owner. This is a
+# registry, not a one-off: the next owner-only control belongs in this tuple.
+_OWNER_GATED_UPDATE_CONTROLS = (GUARDIAN_EMAIL_LABEL,)
+
+
+def guardian_email_format(value: str) -> None:
+    """Reject a malformed Tree Guardian Email before it reaches Edgar.
+
+    Rejecting here is deliberately harsher than the GAS path, which silently
+    drops a malformed value. A guardian address that looks populated but is
+    unusable fails EVERY future guardian notification, and the failure only
+    surfaces months later at certificate-send time.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Tree Guardian Email cannot be empty")
+    if len(raw) > 254:
+        raise ValueError(f"Tree Guardian Email is implausibly long ({len(raw)} chars).")
+    if not _GUARDIAN_EMAIL_RE.match(raw):
+        raise ValueError(
+            f"Tree Guardian Email {raw!r} is not a valid email address "
+            "(expected the same grammar the GAS parser accepts)."
+        )
+
+
+def qr_update_ownership_gate(fields: dict, submitter: str | None) -> None:
+    """Enforce KAN-239 ownership on owner-gated QR update controls.
+
+    The compare is signer-vs-Owner-Email (column L) -- deliberately NOT
+    signer-vs-current-guardian. A guardian is frequently a different person
+    from the owner (a parent buys, a child is guardian), so gating on the
+    current guardian value would let whoever already holds that address keep
+    it forever, and would lock the owner out of correcting their own record.
+
+    ``Tree Guardian Email`` is never inferred from, and never written over,
+    ``Owner Email``. They are separate columns holding separate people.
+
+    Fail-open on an unreachable registry, matching :func:`qr_code_registered`:
+    a transient outage at edgar must not convert into a hard reject of valid
+    work. GAS remains the strict gate.
+    """
+    gated = [
+        label
+        for label in _OWNER_GATED_UPDATE_CONTROLS
+        if str(fields.get(label) or "").strip()
+    ]
+    if not gated:
+        return
+
+    qr_code = str(fields.get("QR Code") or "").strip()
+    if not qr_code:
+        raise ValueError("QR Code is required to authorise a gated update.")
+
+    record = _fetch_qr_registry(qr_code)
+    if not record:
+        return  # registry unreachable -> allow (see docstring)
+    if str(record.get("error") or "").strip():
+        # Do not turn "I could not read this QR code" into an ownership
+        # verdict. Report the real problem instead.
+        return
+
+    owner = str(record.get("Owner Email") or "").strip().lower()
+    if not owner:
+        raise ValueError(
+            f"QR code {qr_code!r} has no Owner Email recorded, so no one is "
+            f"authorised to change {', '.join(gated)}."
+        )
+
+    signer = str(submitter or "").strip().lower()
+    if not signer:
+        raise ValueError(
+            f"Changing {', '.join(gated)} on {qr_code!r} requires a signed "
+            "submission: the signer's verified email must match the QR code owner."
+        )
+    if signer != owner:
+        raise ValueError(
+            f"Changing {', '.join(gated)} on {qr_code!r} is restricted to the "
+            f"QR code owner ({owner}). This submission was signed by {signer}."
+        )
+
+
 # Public name kept for backwards compatibility with existing callers.
 def qr_code_format(value: str) -> None:
     """Alias of :func:`qr_code_registered` (registry-backed, family-agnostic)."""
