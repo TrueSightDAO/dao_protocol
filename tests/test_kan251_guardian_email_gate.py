@@ -72,8 +72,13 @@ def test_label_constant_matches_the_sheet_header():
     assert validators.GUARDIAN_EMAIL_LABEL == "Tree Guardian Email"
 
 
-def test_guardian_email_is_the_only_owner_gated_control_so_far():
-    assert validators._OWNER_GATED_UPDATE_CONTROLS == ("Tree Guardian Email",)
+def test_both_guardian_controls_are_owner_gated():
+    # KAN-239 covers the NAME too. Gating only the email left the companion
+    # field writable by any signer -- see the name-only test below.
+    assert validators._OWNER_GATED_UPDATE_CONTROLS == (
+        "Tree Guardian Email",
+        "Tree Guardian Name",
+    )
 
 
 # --------------------------------------------------------------------------
@@ -152,6 +157,90 @@ def test_unspecified_guardian_email_is_not_gated(registry):
         {"QR Code": QR, "Buyer Name": "Someone"},  # not an owner-gated control
     ):
         validators.qr_update_ownership_gate(fields, "anyone@example.com")
+
+
+# --------------------------------------------------------------------------
+# KAN-239: Tree Guardian NAME is owner-gated too
+# --------------------------------------------------------------------------
+GUARDIAN_NAME = "Green Gulch Farm Zen Center"
+
+
+def test_name_only_update_is_gated_without_the_email_label(registry):
+    """THE HOLE: an event carrying ONLY the name must still be gated.
+
+    Before the fix this produced an empty `gated` list, so the gate returned
+    before comparing signer to owner -- any holder of an active key could
+    rename any tree. This is the regression test for that bypass.
+    """
+    registry(_record())
+    with pytest.raises(ValueError, match="restricted to the QR code owner"):
+        validators.qr_update_ownership_gate(
+            {"QR Code": QR, "Tree Guardian Name": GUARDIAN_NAME},
+            "attacker@example.com",
+        )
+
+
+def test_owner_may_set_guardian_name(registry):
+    registry(_record())
+    validators.qr_update_ownership_gate(
+        {"QR Code": QR, "Tree Guardian Name": GUARDIAN_NAME}, OWNER
+    )
+
+
+def test_stranger_may_not_set_guardian_name(registry):
+    registry(_record())
+    with pytest.raises(ValueError, match="restricted to the QR code owner"):
+        validators.qr_update_ownership_gate(
+            {"QR Code": QR, "Tree Guardian Name": GUARDIAN_NAME},
+            "attacker@example.com",
+        )
+
+
+def test_guardian_may_not_rename_the_tree(registry):
+    """The guardian is NOT authorised: gating is signer-vs-col-L owner only.
+
+    Gating on the current guardian value would let whoever holds it keep it
+    forever and lock the owner out of correcting their own record.
+    """
+    registry(_record())
+    with pytest.raises(ValueError, match="restricted to the QR code owner"):
+        validators.qr_update_ownership_gate(
+            {"QR Code": QR, "Tree Guardian Name": "Renamed By Guardian"}, GUARDIAN
+        )
+
+
+def test_placeholder_guardian_name_is_not_gated(registry):
+    """A "--"-prefixed name is the client's "leave it alone" convention."""
+    registry(_record())
+    for placeholder in ("-- No change --", "--" + " no change " + "--"):
+        validators.qr_update_ownership_gate(
+            {"QR Code": QR, "Tree Guardian Name": placeholder},
+            "anyone@example.com",
+        )
+
+
+def test_blank_guardian_name_is_not_gated(registry):
+    registry(_record())
+    for blank in ("", "   ", None):
+        validators.qr_update_ownership_gate(
+            {"QR Code": QR, "Tree Guardian Name": blank}, "anyone@example.com"
+        )
+
+
+def test_both_labels_gated_together(registry):
+    """Name and email supplied together are reported together."""
+    registry(_record())
+    with pytest.raises(ValueError) as exc:
+        validators.qr_update_ownership_gate(
+            {
+                "QR Code": QR,
+                "Tree Guardian Email": "x@example.com",
+                "Tree Guardian Name": GUARDIAN_NAME,
+            },
+            "attacker@example.com",
+        )
+    msg = str(exc.value)
+    assert "Tree Guardian Email" in msg and "Tree Guardian Name" in msg
 
 
 def test_unsigned_submission_is_rejected(registry):

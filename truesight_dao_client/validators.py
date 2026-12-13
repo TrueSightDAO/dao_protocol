@@ -640,7 +640,14 @@ GUARDIAN_EMAIL_LABEL = "Tree Guardian Email"
 
 # Labels whose change may only be authorised by the QR code's owner. This is a
 # registry, not a one-off: the next owner-only control belongs in this tuple.
-_OWNER_GATED_UPDATE_CONTROLS = (GUARDIAN_EMAIL_LABEL,)
+GUARDIAN_NAME_LABEL = "Tree Guardian Name"
+
+# KAN-239 covers BOTH owner-gated controls. Gating only the email left the
+# companion name field writable by any signer: an event carrying just
+# "Tree Guardian Name:" produced an EMPTY gated list, so
+# qr_update_ownership_gate() returned before it ever compared the signer to
+# the owner -- any holder of an active key could rename any tree.
+_OWNER_GATED_UPDATE_CONTROLS = (GUARDIAN_EMAIL_LABEL, GUARDIAN_NAME_LABEL)
 
 
 def guardian_email_format(value: str) -> None:
@@ -679,10 +686,19 @@ def qr_update_ownership_gate(fields: dict, submitter: str | None) -> None:
     a transient outage at edgar must not convert into a hard reject of valid
     work. GAS remains the strict gate.
     """
+    # A "--"-prefixed value is how a client says "leave the stored value
+    # alone" (the GAS parser understands the same convention). Skip it HERE as
+    # well as in the caller: the gate must not depend on the caller remembering
+    # to blank a placeholder out, or the placeholder silently becomes a gated
+    # write and valid work gets rejected.
+    def _specified(value) -> bool:
+        text = str(value if value is not None else "").strip()
+        return bool(text) and not text.startswith("--")
+
     gated = [
         label
         for label in _OWNER_GATED_UPDATE_CONTROLS
-        if str(fields.get(label) or "").strip()
+        if _specified(fields.get(label))
     ]
     if not gated:
         return
