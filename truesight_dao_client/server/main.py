@@ -34,6 +34,7 @@ from .routes import (
     shop_checkout,
     stripe_order_sync,
     stripe_subscription,
+    stripe_webhook,
     subscription_obligation,
     tracking,
     watermark,
@@ -138,6 +139,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(stripe_order_sync.router, tags=["stripe_order_sync"])
     app.include_router(stripe_subscription.router, tags=["stripe_subscription"])
+    app.include_router(stripe_webhook.router, tags=["stripe_webhook"])
     app.include_router(subscription_obligation.router, tags=["subscription_obligation"])
     app.include_router(query.router, tags=["dao_query"])
     app.include_router(watermark.router, tags=["dao_watermark"])
