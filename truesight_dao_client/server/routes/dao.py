@@ -503,6 +503,18 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
             pk = (verification_result or {}).get("public_key", "")
             entry = sigs.find_by_public_key(pk) if pk else None
             signer_email = entry.get("email", "").strip() if entry else ""
+            # Governors and Sentinels may insert OR update a guardian name at
+            # any time; a plain owner may only set it while the tree is still
+            # unnamed. Resolved HERE because only this module knows the
+            # governor roster and the Sentinel flag -- validators.py stays
+            # registry-agnostic.
+            signer_name = entry.get("name", "").strip() if entry else ""
+            is_governor = (
+                signer_name in _TRUSTED_AGENTS
+                or signer_email in _TRUSTED_AGENTS
+                or _is_governor(signer_name)
+            )
+            is_sentinel = _resolve_sentinel_auth(verification_result) == "TRUE"
             validators.qr_update_ownership_gate(
                 {
                     "QR Code": _extract_field(text, "QR Code") or "",
@@ -518,6 +530,8 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                     ),
                 },
                 signer_email,
+                is_governor=is_governor,
+                is_sentinel=is_sentinel,
             )
         except ValueError as exc:
             return JSONResponse(

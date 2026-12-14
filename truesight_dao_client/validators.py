@@ -670,7 +670,13 @@ def guardian_email_format(value: str) -> None:
         )
 
 
-def qr_update_ownership_gate(fields: dict, submitter: str | None) -> None:
+def qr_update_ownership_gate(
+    fields: dict,
+    submitter: str | None,
+    *,
+    is_governor: bool = False,
+    is_sentinel: bool = False,
+) -> None:
     """Enforce KAN-239 ownership on owner-gated QR update controls.
 
     The compare is signer-vs-Owner-Email (column L) -- deliberately NOT
@@ -685,25 +691,51 @@ def qr_update_ownership_gate(fields: dict, submitter: str | None) -> None:
     Fail-open on an unreachable registry, matching :func:`qr_code_registered`:
     a transient outage at edgar must not convert into a hard reject of valid
     work. GAS remains the strict gate.
+
+    Two authority levels (specified by Gary, 2026-12-13):
+
+    * **Governors and Sentinels** hold platform-wide authority and may INSERT
+      or UPDATE a guardian name at any time.
+    * **Tree owners** are deliberately more restricted -- they do not have as
+      much right on the platform. An owner may set a guardian name only while
+      the tree is still unnamed (an insert). Once a guardian name has been
+      assigned, changing it requires a governor or a Sentinel.
+
+    The authority booleans arrive as keywords rather than being resolved here:
+    this module knows nothing about the governor roster or the Sentinel flag,
+    and resolving them would cost a registry read on every submission.
     """
     # A "--"-prefixed value is how a client says "leave the stored value
     # alone" (the GAS parser understands the same convention). Skip it HERE as
     # well as in the caller: the gate must not depend on the caller remembering
     # to blank a placeholder out, or the placeholder silently becomes a gated
     # write and valid work gets rejected.
-    def _specified(value) -> bool:
+    def _actual(value) -> str:
+        """The value, or '' when the client said "leave the stored value alone".
+
+        A "--"-prefixed value is that placeholder (the GAS parser understands
+        the same convention). Skip it HERE as well as in the caller: the gate
+        must not depend on the caller remembering to blank a placeholder out,
+        or the placeholder silently becomes a gated write and valid work gets
+        rejected.
+        """
         text = str(value if value is not None else "").strip()
-        return bool(text) and not text.startswith("--")
+        return "" if text.startswith("--") else text
 
     gated = [
         label
         for label in _OWNER_GATED_UPDATE_CONTROLS
-        if _specified(fields.get(label))
+        if _actual(fields.get(label))
     ]
     if not gated:
         return
 
-    qr_code = str(fields.get("QR Code") or "").strip()
+    # Governors and Sentinels: insert OR update, no ownership match and no
+    # insert-once check. Their platform authority is broader than an owner's.
+    if is_governor or is_sentinel:
+        return
+
+    qr_code = _actual(fields.get("QR Code"))
     if not qr_code:
         raise ValueError("QR Code is required to authorise a gated update.")
 
@@ -733,6 +765,22 @@ def qr_update_ownership_gate(fields: dict, submitter: str | None) -> None:
             f"Changing {', '.join(gated)} on {qr_code!r} is restricted to the "
             f"QR code owner ({owner}). This submission was signed by {signer}."
         )
+
+    # The owner is verified. Now enforce insert-vs-update: an owner names a
+    # tree ONCE, while it is still unnamed. Re-dedication is reserved for
+    # governors and Sentinels (already returned above).
+    #
+    # This is why the fail-open MUST come first: an unreachable registry
+    # returns {} and would otherwise be indistinguishable from "unnamed".
+    if GUARDIAN_NAME_LABEL in gated:
+        existing = str(record.get(GUARDIAN_NAME_LABEL) or "").strip()
+        if existing:
+            raise ValueError(
+                f"Tree {qr_code!r} is already dedicated to {existing!r}. An "
+                "owner may set a guardian name only while the tree is still "
+                "unnamed; changing it afterwards requires a governor or a "
+                "Sentinel."
+            )
 
 
 # Public name kept for backwards compatibility with existing callers.
