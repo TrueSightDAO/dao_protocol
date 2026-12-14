@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from truesight_dao_client.server import order_sync
+from truesight_dao_client.server.routes import stripe_order_sync
 from truesight_dao_client.server.main import create_app
 from truesight_dao_client.server.services import stripe_client
 from truesight_dao_client.server.sheets import stripe_checkout_log
@@ -28,6 +30,7 @@ ADDRESS = SimpleNamespace(
     country="US",
 )
 FLAT_ADDRESS = "1 Test Way, Testville, CA, 90001, US"
+TOKEN_HDR = {"X-Order-Sync-Token": "s3cret"}
 
 
 def _item(description, quantity=1):
@@ -339,13 +342,125 @@ def test_webhook_dispatches_async_payment_succeeded():
     assert handlers == (stripe_webhook._handle_checkout_session_completed,)
 
 
-def test_route_requires_session_id():
-    assert client.post("/stripe/order_sync").status_code == 400
+def test_route_requires_session_id(monkeypatch):
+    # Authorization is checked BEFORE argument validation: an unauthenticated caller must
+    # not be able to probe this route's contract (see test_route_fails_closed_when_token_unset).
+    _token(monkeypatch)
+    assert client.post("/stripe/order_sync", headers=TOKEN_HDR).status_code == 400
+
+
+def _token(monkeypatch, value="s3cret"):
+    """Stand in for DAO_PROTOCOL_ORDER_SYNC_SHARED_TOKEN."""
+    monkeypatch.setattr(
+        stripe_order_sync,
+        "get_settings",
+        lambda: SimpleNamespace(order_sync_shared_token=value),
+    )
 
 
 def test_route_delegates(monkeypatch):
+    _token(monkeypatch)
     monkeypatch.setattr(
         order_sync, "sync", lambda sid: {"status": "created", "sid": sid}
     )
-    r = client.post("/stripe/order_sync?session_id=cs_abc")
+    r = client.post("/stripe/order_sync?session_id=cs_abc", headers=TOKEN_HDR)
     assert r.status_code == 200 and r.json() == {"status": "created", "sid": "cs_abc"}
+
+
+# ── the shared-token gate on /stripe/order_sync ───────────────────────────────────
+#
+# This route takes no Stripe signature (Rails calls it), so without a gate ANY caller can
+# make the box issue unbounded live Stripe API lookups -- and, given a leaked and still
+# unpaid session id, force that session's row into an append-only tab.
+
+
+def test_route_rejects_missing_token(monkeypatch):
+    _token(monkeypatch)
+    called = {"n": 0}
+    monkeypatch.setattr(
+        order_sync, "sync", lambda sid: called.update(n=called["n"] + 1) or {}
+    )
+    r = client.post("/stripe/order_sync?session_id=cs_abc")
+    assert r.status_code == 401
+    assert r.json()["error"] == "unauthorized"
+    assert called["n"] == 0  # never reached Stripe
+
+
+def test_route_rejects_wrong_token(monkeypatch):
+    _token(monkeypatch)
+    monkeypatch.setattr(order_sync, "sync", lambda sid: pytest.fail("must not run"))
+    r = client.post(
+        "/stripe/order_sync?session_id=cs_abc",
+        headers={"X-Order-Sync-Token": "wrong"},
+    )
+    assert r.status_code == 401
+
+
+def test_route_fails_closed_when_token_unset(monkeypatch):
+    """An unset env var must never mean "open" -- that is the silent-exposure failure."""
+    _token(monkeypatch, value="")
+    monkeypatch.setattr(order_sync, "sync", lambda sid: pytest.fail("must not run"))
+    r = client.post("/stripe/order_sync?session_id=cs_abc", headers=TOKEN_HDR)
+    assert r.status_code == 503
+    assert r.json()["error"] == "order_sync_token_not_configured"
+
+
+def test_route_accepts_query_token(monkeypatch):
+    """Rails has historically called with query params; a token there must also work."""
+    _token(monkeypatch)
+    monkeypatch.setattr(
+        order_sync, "sync", lambda sid: {"status": "created", "sid": sid}
+    )
+    r = client.post("/stripe/order_sync?session_id=cs_abc&token=s3cret")
+    assert r.status_code == 200 and r.json()["sid"] == "cs_abc"
+
+
+# ── amount assertion ─────────────────────────────────────────────────────────────────
+#
+# The tab is append-only and dedups on col C, so a wrong-amount row can never be corrected
+# later -- the same reasoning as the paid gate. Asserted only when checkout recorded what
+# the total was SUPPOSED to be; absent metadata leaves behaviour unchanged.
+
+
+def test_amount_match_still_writes(monkeypatch):
+    session = _two_bar_order()
+    session.metadata = {"ledger": "AGL4", "expected_amount_total": "6111"}
+    sent = _wire(monkeypatch, session)
+    assert order_sync.sync("cs_live_test_kan274")["status"] == "created"
+    assert sent["row"][7] == 61.11
+
+
+def test_amount_mismatch_is_refused(monkeypatch):
+    """A cart whose items and expected total disagree is the r6432-r6437 failure mode."""
+    session = _two_bar_order()
+    session.metadata = {"ledger": "AGL4", "expected_amount_total": "5459"}
+    sent = _wire(monkeypatch, session)
+    result = order_sync.sync("cs_live_test_kan274")
+    assert result["status"] == "skipped"
+    assert result["reason"] == "amount_mismatch"
+    assert result["expected_amount_total"] == 5459
+    assert result["actual_amount_total"] == 6111
+    assert sent == {}  # no sheet write, no email
+
+
+def test_amount_accepts_dollar_string(monkeypatch):
+    session = _two_bar_order()
+    session.metadata = {"ledger": "AGL4", "expected_amount": "61.11"}
+    sent = _wire(monkeypatch, session)
+    assert order_sync.sync("cs_live_test_kan274")["status"] == "created"
+    assert "row" in sent
+
+
+def test_unparseable_expected_amount_does_not_block(monkeypatch):
+    """Must not collapse to 0 and reject every write -- degrade to "no claim"."""
+    session = _two_bar_order()
+    session.metadata = {"ledger": "AGL4", "expected_amount_total": "n/a"}
+    sent = _wire(monkeypatch, session)
+    assert order_sync.sync("cs_live_test_kan274")["status"] == "created"
+    assert "row" in sent
+
+
+def test_no_expected_amount_is_unchanged(monkeypatch):
+    sent = _wire(monkeypatch, _two_bar_order())
+    assert order_sync.sync("cs_live_test_kan274")["status"] == "created"
+    assert "row" in sent

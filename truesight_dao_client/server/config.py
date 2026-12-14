@@ -113,6 +113,13 @@ class Settings(BaseSettings):
     # DAO_PROTOCOL_STRIPE_WEBHOOK_SECRET (box .env). Empty → webhook verification will fail.
     stripe_webhook_secret: str = ""
 
+    # Shared token for POST /stripe/order_sync -- Rails' delegation target (PR6b). That
+    # route takes no Stripe signature, so without this any caller can make this box issue
+    # an unbounded number of sk_live_ Stripe API calls (and pre-fire an unpaid session's
+    # row). Compared in constant time; empty -> fail closed (503).
+    # From DAO_PROTOCOL_ORDER_SYNC_SHARED_TOKEN.
+    order_sync_shared_token: str = ""
+
     # KAN-274: the admin "New order received!" notification the Stripe order-sync audit log
     # sends (parity with the Apps Script `sendOrderNotificationEmail`). The Apps Script
     # hard-codes its recipient; nothing is hard-coded here — leave these unset and the
