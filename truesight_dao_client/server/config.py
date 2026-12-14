@@ -45,6 +45,8 @@ _SA_FILENAMES = {
     "google_sa_json": "edgar_dapp_listener_key.json",
     "google_sa_json_qr_lookup": "cypher_defense_gdrive_key.json",
     "google_sa_json_qr_sales": "agroverse_qr_code_gdrive_key.json",
+    # KAN-274: Gmail OAuth (authorized-user) token the order notification sends with.
+    "gmail_token_json": "admin_gmail_token.json",
 }
 
 
@@ -124,15 +126,14 @@ class Settings(BaseSettings):
     # sends (parity with the Apps Script `sendOrderNotificationEmail`). The Apps Script
     # hard-codes its recipient; nothing is hard-coded here — leave these unset and the
     # notification is skipped and logged (the audit row is still written).
-    # From DAO_PROTOCOL_ORDER_NOTIFICATION_EMAIL + DAO_PROTOCOL_SMTP_{HOST,PORT,USER,PASSWORD,FROM,STARTTLS,TIMEOUT_S}.
+    # Sent through the Gmail API with an authorized-user OAuth token (gmail.send or
+    # gmail.modify scope) for the admin mailbox, as its "+edgar" alias.
+    # From DAO_PROTOCOL_ORDER_NOTIFICATION_{EMAIL,FROM} + DAO_PROTOCOL_GMAIL_{TOKEN_JSON,TIMEOUT_S}.
+    # GMAIL_TOKEN_JSON defaults to `admin_gmail_token.json` in the Google creds dir.
     order_notification_email: str = ""
-    smtp_host: str = ""
-    smtp_port: int = 587
-    smtp_user: str = ""
-    smtp_password: str = ""
-    smtp_from: str = ""
-    smtp_starttls: bool = True
-    smtp_timeout_s: float = 20.0
+    order_notification_from: str = "Edgar <admin+edgar@truesight.me>"
+    gmail_token_json: str = ""
+    gmail_timeout_s: float = 20.0
 
     # GitHub PAT for /dao attachment uploads to TrueSightDAO repos (DAO_PROTOCOL_GITHUB_PAT).
     github_pat: str = ""

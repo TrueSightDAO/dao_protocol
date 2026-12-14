@@ -2,19 +2,25 @@
 `sendOrderNotificationEmail` in `agroverse_shop_checkout.js` (KAN-274).
 
 The Apps Script hard-codes its `to:` header to the admin address hard-coded in the Apps
-Script. Nothing is hard-coded here: the recipient and the SMTP credentials come from config
-(`DAO_PROTOCOL_ORDER_NOTIFICATION_EMAIL`, `DAO_PROTOCOL_SMTP_*`). When they are unset the
-notification is SKIPPED and logged — by then the audit row is already written, so a missing
+Script. Nothing is hard-coded here: the recipient comes from config
+(`DAO_PROTOCOL_ORDER_NOTIFICATION_EMAIL`), and the mail goes out through the Gmail API with the
+admin mailbox's OAuth token (`DAO_PROTOCOL_GMAIL_TOKEN_JSON`, default `admin_gmail_token.json`
+in the Google creds dir), From `DAO_PROTOCOL_ORDER_NOTIFICATION_FROM` (default the mailbox's
+`+edgar` alias). When the recipient or token is missing the notification is SKIPPED and logged — by then the audit row is already written, so a missing
 mailer must never fail the sync (the Apps Script wraps the same call in try/catch for exactly
 that reason).
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
-import smtplib
+import os
 from datetime import datetime, timezone
 from email.message import EmailMessage
+
+import requests
 
 from ..config import get_settings
 
@@ -96,10 +102,11 @@ def send_order_notification(
     """Send the admin notification. Returns 'sent' | 'skipped' | 'error' — never raises."""
     settings = get_settings()
     recipient = (settings.order_notification_email or "").strip()
-    if not recipient or not (settings.smtp_host or "").strip():
+    token_path = (settings.gmail_token_json or "").strip()
+    if not recipient or not token_path or not os.path.isfile(token_path):
         logger.info(
             "[order-sync] order notification skipped: DAO_PROTOCOL_ORDER_NOTIFICATION_EMAIL "
-            "and/or DAO_PROTOCOL_SMTP_HOST not configured"
+            "unset and/or Gmail token not found"
         )
         return "skipped"
 
@@ -114,7 +121,7 @@ def send_order_notification(
 
     msg = EmailMessage()
     msg["To"] = recipient
-    msg["From"] = settings.smtp_from or settings.smtp_user or recipient
+    msg["From"] = settings.order_notification_from or recipient
     msg["Subject"] = build_subject(customer_name, amount_total, currency)
     msg.set_content(
         build_body(
@@ -134,18 +141,34 @@ def send_order_notification(
     )
 
     try:
-        with smtplib.SMTP(
-            settings.smtp_host,
-            int(settings.smtp_port),
-            timeout=float(settings.smtp_timeout_s),
-        ) as smtp:
-            if settings.smtp_starttls:
-                smtp.starttls()
-            if settings.smtp_user:
-                smtp.login(settings.smtp_user, settings.smtp_password)
-            smtp.send_message(msg)
-        logger.info("[order-sync] order notification sent to %s", recipient)
+        _gmail_send(msg, token_path, float(settings.gmail_timeout_s))
+        logger.info("[order-sync] order notification sent")
         return "sent"
     except Exception:  # noqa: BLE001 - notification is non-critical, never fail the sync
         logger.warning("[order-sync] order notification failed", exc_info=True)
         return "error"
+
+
+def _gmail_send(msg: EmailMessage, token_path: str, timeout_s: float) -> None:
+    """Refresh the authorized-user token and send `msg` via Gmail `users.messages.send`."""
+    with open(token_path, encoding="utf-8") as fh:
+        token = json.load(fh)
+    refreshed = requests.post(
+        token.get("token_uri") or "https://oauth2.googleapis.com/token",
+        data={
+            "client_id": token["client_id"],
+            "client_secret": token["client_secret"],
+            "refresh_token": token["refresh_token"],
+            "grant_type": "refresh_token",
+        },
+        timeout=timeout_s,
+    )
+    refreshed.raise_for_status()
+    access_token = refreshed.json()["access_token"]
+    sent = requests.post(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        headers={"Authorization": f"Bearer {access_token}"},
+        json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()},
+        timeout=timeout_s,
+    )
+    sent.raise_for_status()
