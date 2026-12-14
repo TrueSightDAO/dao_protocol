@@ -256,6 +256,100 @@ def test_notification_is_skipped_when_unconfigured():
     assert result == "skipped"
 
 
+def _notify_kwargs():
+    return {
+        "session": _two_bar_order(),
+        "customer_name": "Test Buyer",
+        "customer_email": "buyer@example.com",
+        "items": "x",
+        "total_quantity": 1,
+        "amount_total": 1.0,
+        "shipping_cost": 0.0,
+        "shipping_address": "",
+        "stripe_fee": 0.0,
+        "currency": "USD",
+    }
+
+
+def test_notification_skipped_when_gmail_token_missing(monkeypatch, tmp_path):
+    from truesight_dao_client.server.services import order_notification
+
+    settings = SimpleNamespace(
+        order_notification_email="admin@example.com",
+        order_notification_from="Edgar <admin+edgar@example.com>",
+        gmail_token_json=str(tmp_path / "missing.json"),
+        gmail_timeout_s=5.0,
+    )
+    monkeypatch.setattr(order_notification, "get_settings", lambda: settings)
+    assert order_notification.send_order_notification(**_notify_kwargs()) == "skipped"
+
+
+def test_notification_sends_via_gmail_as_configured_alias(monkeypatch, tmp_path):
+    import base64
+    import email
+    import json as _json
+
+    from truesight_dao_client.server.services import order_notification
+
+    token = tmp_path / "admin_gmail_token.json"
+    token.write_text(
+        _json.dumps({"client_id": "cid", "client_secret": "sec", "refresh_token": "rt"})
+    )
+    settings = SimpleNamespace(
+        order_notification_email="admin@example.com",
+        order_notification_from="Edgar <admin+edgar@example.com>",
+        gmail_token_json=str(token),
+        gmail_timeout_s=5.0,
+    )
+    monkeypatch.setattr(order_notification, "get_settings", lambda: settings)
+    calls = []
+
+    class _Resp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        return _Resp({"access_token": "at"} if "oauth2" in url else {"id": "m1"})
+
+    monkeypatch.setattr(order_notification.requests, "post", fake_post)
+    assert order_notification.send_order_notification(**_notify_kwargs()) == "sent"
+    assert calls[0][1]["data"]["refresh_token"] == "rt"
+    send_url, send_kwargs = calls[1]
+    assert send_url.endswith("/gmail/v1/users/me/messages/send")
+    assert send_kwargs["headers"]["Authorization"] == "Bearer at"
+    msg = email.message_from_bytes(base64.urlsafe_b64decode(send_kwargs["json"]["raw"]))
+    assert msg["From"] == "Edgar <admin+edgar@example.com>"
+    assert msg["To"] == "admin@example.com"
+    assert msg["Subject"] == "New Order: Test Buyer - $1.00"
+
+
+def test_notification_error_never_raises(monkeypatch, tmp_path):
+    from truesight_dao_client.server.services import order_notification
+
+    token = tmp_path / "t.json"
+    token.write_text('{"client_id": "c", "client_secret": "s", "refresh_token": "r"}')
+    settings = SimpleNamespace(
+        order_notification_email="admin@example.com",
+        order_notification_from="",
+        gmail_token_json=str(token),
+        gmail_timeout_s=5.0,
+    )
+    monkeypatch.setattr(order_notification, "get_settings", lambda: settings)
+
+    def boom(*a, **k):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(order_notification.requests, "post", boom)
+    assert order_notification.send_order_notification(**_notify_kwargs()) == "error"
+
+
 def _wire(monkeypatch, session, exists=False):
     """Point sync() at a fake Stripe session and capture any sheet/email side effects."""
     sent: dict = {}
