@@ -376,40 +376,140 @@ async def check_digital_signature(signature: str = "") -> JSONResponse:
                         status_code=404, headers=_ACAO)
 
 
+_MY_TREES_TS_WINDOW_SECONDS = 300
+_MY_TREES_EMAIL_LINE = re.compile(r"^-\s+Email:\s*(.+)$", re.MULTILINE)
+_MY_TREES_TS_LINE = re.compile(r"^-\s+Timestamp:\s*(.+)$", re.MULTILINE)
+
+
 @router.post("/dao/my-trees-hash")
 async def my_trees_hash(request: Request) -> JSONResponse:
     """KAN-236 -- resolve an owner email to the blind-index token naming their trees file.
 
-    Public POST with no signature BY DESIGN: the tree facts are already public in
-    ``lineage-assets/trees/<token>.json`` and the governor has accepted that the
-    email -> trees linkage is public record. The token is a peppered HMAC, so it cannot
-    be precomputed from a customer list and never reveals the address.
+    PRIVATE since 2026-12-14 (previously a public POST with no signature BY DESIGN). The
+    original KAN-236 note accepted that the email -> trees linkage was public record. That
+    judgement is superseded: the cache file also carries the *guardian names* buyers chose,
+    and those are frequently a person (a gift recipient, a memorial, a child). An
+    unauthenticated read let any visitor type any address and receive that buyer's trees,
+    so the endpoint now requires a signed request.
 
-    Accepts JSON ``{"email": ...}`` or form ``email=...``. Returns the token plus the
-    relative cache path so the page never has to encode the convention itself.
+    Auth = proof of key possession PLUS ownership of the requested address:
+      1. `text` is a dao-client signed payload and ``verify.verify`` proves the signature.
+      2. The signing public key must resolve to an ACTIVE row in "Contributors Digital
+         Signatures" (col D status, col E key, col F email).
+      3. The requested ``- Email:`` is read from the SIGNED payload -- never from an
+         unsigned body field, which would let any key holder request someone else's
+         trees -- and must equal that row's email (trim + case-insensitive, with NO Gmail
+         dot/plus stripping, matching the KAN-239 ownership comparison).
+      4. ``- Timestamp:`` must fall within +/-5 minutes so a captured request cannot be
+         replayed later. Read-only endpoint, so no nonce (per the My Trees design notes).
 
-    503 when no pepper is configured -- fail closed rather than publish a token that
-    matches no file and could be brute-forced.
+    Accepts JSON ``{"text": ...}`` or form ``text=...``. 503 when no pepper is configured
+    (fail closed), 401 for a missing/unsatisfied signature, 403 when the signer does not
+    own the requested address.
     """
-    email = ""
+    text = ""
     content_type = (request.headers.get("content-type") or "").lower()
     try:
         if "application/json" in content_type:
             body = await request.json()
             if isinstance(body, dict):
-                email = str(body.get("email") or "")
+                text = str(body.get("text") or "")
         else:
             form = await request.form()
-            email = str(form.get("email") or "")
+            text = str(form.get("text") or "")
     except Exception:  # noqa: BLE001
         return JSONResponse(
             {"error": "invalid request body"}, status_code=400, headers=_ACAO
         )
 
-    email = email.strip()
-    if not email or "@" not in email:
+    text = text.strip()
+    if not text:
+        return JSONResponse(
+            {
+                "error": "a signed request is required",
+                "hint": "POST the dao-client signed `text` payload, not a bare email",
+            },
+            status_code=401,
+            headers=_ACAO,
+        )
+
+    try:
+        result = verify.verify(text)
+    except verify.VerificationError as exc:
+        logger.info("my-trees-hash: unparseable signature (%s)", exc)
+        return JSONResponse(
+            {"error": "invalid_signature", "detail": str(exc)},
+            status_code=401,
+            headers=_ACAO,
+        )
+    if not result.get("success"):
+        return JSONResponse(
+            {"error": "invalid_signature"}, status_code=401, headers=_ACAO
+        )
+
+    payload = result.get("payload") or ""
+    email_match = _MY_TREES_EMAIL_LINE.search(payload)
+    if not email_match:
+        return JSONResponse(
+            {"error": "invalid_signature", "detail": "signed payload has no Email line"},
+            status_code=401,
+            headers=_ACAO,
+        )
+    requested_email = email_match.group(1).strip().lower()
+    if not requested_email or "@" not in requested_email:
         return JSONResponse(
             {"error": "a valid email is required"}, status_code=400, headers=_ACAO
+        )
+
+    ts_match = _MY_TREES_TS_LINE.search(payload)
+    if not ts_match:
+        return JSONResponse(
+            {"error": "invalid_signature", "detail": "signed payload has no Timestamp line"},
+            status_code=401,
+            headers=_ACAO,
+        )
+    from datetime import datetime, timezone
+
+    raw_ts = ts_match.group(1).strip().replace("Z", "+00:00")
+    try:
+        signed_at = datetime.fromisoformat(raw_ts)
+        if signed_at.tzinfo is None:
+            signed_at = signed_at.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return JSONResponse(
+            {"error": "invalid_signature", "detail": "unparseable Timestamp"},
+            status_code=401,
+            headers=_ACAO,
+        )
+    skew = abs((datetime.now(timezone.utc) - signed_at).total_seconds())
+    if skew > _MY_TREES_TS_WINDOW_SECONDS:
+        return JSONResponse(
+            {"error": "stale_request", "detail": "timestamp outside the +/-5 minute window"},
+            status_code=401,
+            headers=_ACAO,
+        )
+
+    try:
+        record = sigs.find_by_public_key(result.get("public_key") or "")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("my-trees-hash: signature lookup failed: %s", exc)
+        return JSONResponse(
+            {"error": "trees lookup is temporarily unavailable"},
+            status_code=503,
+            headers=_ACAO,
+        )
+    if not record or str(record.get("status") or "").upper() != "ACTIVE":
+        return JSONResponse(
+            {"error": "forbidden", "detail": "signing key is not an active contributor"},
+            status_code=403,
+            headers=_ACAO,
+        )
+    record_email = str(record.get("email") or "").strip().lower()
+    if not record_email or record_email != requested_email:
+        return JSONResponse(
+            {"error": "forbidden", "detail": "signing key does not own this address"},
+            status_code=403,
+            headers=_ACAO,
         )
 
     pepper = (get_settings().owner_email_pepper or "").strip()
@@ -421,7 +521,7 @@ async def my_trees_hash(request: Request) -> JSONResponse:
             headers=_ACAO,
         )
 
-    token = blind_index.compute_owner_email_hash(email, pepper)
+    token = blind_index.compute_owner_email_hash(requested_email, pepper)
     if not token:
         return JSONResponse(
             {"error": "a valid email is required"}, status_code=400, headers=_ACAO
