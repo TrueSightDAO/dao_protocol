@@ -38,6 +38,38 @@ def _ledger_tagged(metadata: dict) -> bool:
     return False
 
 
+# Metadata keys checkout may use to record what the cart was SUPPOSED to total.
+_EXPECTED_AMOUNT_KEYS = ("expected_amount_total", "expected_amount", "amount_total")
+
+
+def _expected_amount_cents(metadata: dict) -> int | None:
+    """Expected order total in CENTS, or None when checkout recorded no claim.
+
+    Accepts a cents integer ("2730") or a dollars string ("27.30"). Returns None
+    rather than guessing: an unparseable value must never collapse to 0 and block
+    every write, and an ABSENT value means there is nothing to assert against.
+    """
+    for key in _EXPECTED_AMOUNT_KEYS:
+        raw = metadata.get(key)
+        if raw is None or str(raw).strip() == "":
+            continue
+        text = str(raw).strip()
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            return int(round(float(text) * 100))
+        except ValueError:
+            logger.warning(
+                "[order-sync] unparseable metadata %s=%r; not asserting amount",
+                key,
+                raw,
+            )
+            return None
+    return None
+
+
 def _environment_label(session) -> str:
     livemode = getattr(session, "livemode", None)
     if livemode is True:
@@ -265,6 +297,30 @@ def sync(session_id: str) -> dict:
             payment_status or None,
         )
         return {"status": "skipped", "reason": "unpaid"}
+
+    # Assert the session total matches what checkout INTENDED, when the intent was
+    # recorded in metadata. Same reasoning as the paid gate: the audit tab is
+    # append-only and dedups on col C, so a wrong-amount row can never be corrected
+    # later. This targets the observed failure mode where a session's line items and
+    # its expected total disagree (the r6432-r6437 value swap). When metadata carries
+    # no expected total there is nothing to assert, so behaviour is unchanged.
+    expected_cents = _expected_amount_cents(metadata)
+    if expected_cents is not None:
+        actual_cents = int(getattr(session, "amount_total", 0) or 0)
+        if actual_cents != expected_cents:
+            logger.error(
+                "[order-sync] %s amount mismatch: expected %d cents, Stripe says %d; "
+                "refusing to write an append-only audit row",
+                session_id,
+                expected_cents,
+                actual_cents,
+            )
+            return {
+                "status": "skipped",
+                "reason": "amount_mismatch",
+                "expected_amount_total": expected_cents,
+                "actual_amount_total": actual_cents,
+            }
 
     row = build_row(session)
     environment = _environment_label(session)
