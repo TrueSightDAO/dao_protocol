@@ -23,3 +23,6 @@ venv/
 config/google/
 *_gdrive_key.json
 edgar_dapp_listener_key.json
+
+# KAN-281 PR 2: coverage artifact from the local gate run
+.coverage
