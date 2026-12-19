@@ -17,12 +17,17 @@ from tests.native_fakes import RecordingHandler, RecordingProbe, make_spec
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry(monkeypatch):
-    """No flow is registered by default, and no test may leak one."""
+def _clean_registry(monkeypatch, tmp_path):
+    """No flow is registered by default, and no test may leak one.
+
+    The shadow log is pointed at ``tmp_path`` so a ``shadow`` run never reaches
+    for ``/var/log/dao_protocol`` -- a host path the test box cannot write.
+    """
     monkeypatch.setattr(base, "REGISTRY", {})
     monkeypatch.setattr(runner, "flows_for_tags", lambda text: base.flows_for_tags(text))
     monkeypatch.delenv("DAO_PROTOCOL_NATIVE_MODES", raising=False)
     monkeypatch.setenv("DAO_PROTOCOL_NATIVE_LOCK_DIR", "/tmp/kan281_native_locks")
+    monkeypatch.setenv("DAO_PROTOCOL_NATIVE_SHADOW_LOG", str(tmp_path / "native_shadow.jsonl"))
     yield
 
 

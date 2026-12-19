@@ -41,6 +41,7 @@ def make_spec(
     spreadsheet_id: str = "sheet-1",
     handler: Any = None,
     seen: Any = None,
+    dedupe_key: Any = None,
 ) -> FlowSpec:
     return FlowSpec(
         name=name,
@@ -48,4 +49,5 @@ def make_spec(
         spreadsheet_id=spreadsheet_id,
         handler=handler,
         seen=seen,
+        dedupe_key=dedupe_key,
     )
