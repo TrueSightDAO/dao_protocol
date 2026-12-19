@@ -17,6 +17,7 @@ import os
 import re
 
 from .jobs import inventory_snapshot, webhook_trigger
+from .native import run_for_event
 
 logger = logging.getLogger("dao_protocol.dispatch")
 
@@ -372,6 +373,18 @@ def _webhook_url(env_key: str) -> str:
 
 def dispatch_event(text: str) -> None:
     text = text or ""
+    # KAN-281 unit 2: give a natively-ported flow first refusal on this event.
+    # `run_for_event` returns an empty list when the flow registry is empty or
+    # every flow's mode is `off`, and it swallows+reports anything a handler
+    # raises -- so every line below is reached exactly as it was before this
+    # call existed. The Apps Script ping remains the fallback, never the victim.
+    try:
+        run_for_event(text)
+    except Exception:
+        # The runner swallows its own failures (and reports them); this is the
+        # belt-and-braces boundary so a broken native path can never cost the
+        # Apps Script ping. An event is never lost to a broken port.
+        logger.exception("dispatch: native runner raised -- continuing to the Apps Script ping")
     for tags, targets, enqueue_inventory in ROUTING:
         tag_tuple = tags if isinstance(tags, tuple) else (tags,)
         if any(tag in text for tag in tag_tuple):
@@ -393,8 +406,7 @@ def dispatch_event(text: str) -> None:
                         "action": action,
                         "secret": secret,
                         "email": _extract_field(text, "Contributor Email") or "",
-                        "contributor_name": _extract_field(text, "Contributor Name")
-                        or "",
+                        "contributor_name": _extract_field(text, "Contributor Name") or "",
                         "inviter_name": _extract_field(text, "Governor Name") or "",
                         "inviter_email": _extract_field(text, "Governor Email") or "",
                     }
