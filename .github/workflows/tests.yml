@@ -23,8 +23,15 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-server.txt
-          pip install -e ".[dev]"
+          # -c constraints-server.txt pins the server deps to the versions Edgar
+          # actually runs. requirements-server.txt has FLOORS only, so without
+          # the constraint a fresh resolve pulls fastapi 0.162.x/starlette 1.7.0,
+          # under which app.routes stops exposing included-router paths and
+          # tests/test_stripe_webhook.py::test_canonical_path_is_registered
+          # fails on version drift rather than a real defect. CI must test what
+          # production runs. (KAN-281 PR 1)
+          pip install -r requirements-server.txt -c constraints-server.txt
+          pip install -e ".[dev]" -c constraints-server.txt
 
       - name: Ruff (pinned rules in pyproject.toml)
         run: ruff check .
