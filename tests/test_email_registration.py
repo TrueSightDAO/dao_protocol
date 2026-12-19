@@ -116,7 +116,7 @@ def test_verification_pubkey_mismatch(monkeypatch):
     assert out["ok"] is False and "different device" in out["error"]
 
 
-@pytest.mark.xfail(reason="needs live Google credentials + network: the route handler calls contributors_digital_signatures.find_by_public_key() -> Sheets API, so the test only passes on a host that holds a real edgar_dapp_listener_key.json. KAN-281 (xfail'd to go green in CI; hermetic stub -> KAN-295)", strict=False)
+@pytest.mark.xfail(reason="needs live Google credentials + network: the route handler calls contributors_digital_signatures.find_by_public_key() -> Sheets API, so the test only passes on a host that holds a real edgar_dapp_listener_key.json. KAN-281 (xfail'd to go green in CI; hermetic stub -> KAN-297)", strict=False)
 def test_dao_route_surfaces_email_failure_without_failing_submission(monkeypatch):
     monkeypatch.setattr(
         verify, "verify", lambda t: {"success": True, "public_key": "PUBKEY_PEM"}

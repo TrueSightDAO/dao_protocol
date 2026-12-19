@@ -20,11 +20,11 @@
 #
 # Snapshotted from Edgar's .venv (KAN-281 PR 1 review, 2026-12-19).
 #
-# FOLLOW-UP (separate ticket, NOT this PR): the floors-only
+# FOLLOW-UP -> KAN-298 (separate ticket, NOT this PR): the floors-only
 # requirements-server.txt means a fresh install on Edgar would also pull
 # fastapi 0.162.x and could break router-path introspection the same way.
 # Turning these pins into real pins in requirements-server.txt is a deploy-side
-# change and needs its own review.
+# change and needs its own review. Tracked as KAN-298.
 anyio==4.13.0
 fastapi==0.136.3
 httpx==0.28.1
