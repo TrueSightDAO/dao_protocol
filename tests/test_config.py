@@ -10,6 +10,8 @@ Edgar-box path does not exist (the key lives under config/google there).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from truesight_dao_client.server import config
@@ -93,7 +95,14 @@ def test_builtin_dirs_include_the_projects_own_config_google():
     assert config._PROJECT_CREDS_DIR in _REAL_BUILTIN_CREDS_DIRS
     assert _REAL_BUILTIN_CREDS_DIRS[0] == config._PROJECT_CREDS_DIR
     assert config._PROJECT_CREDS_DIR.endswith("/config/google")
-    # Derived from this file's location, not hardcoded to one host.
-    assert "/home/ubuntu/dao_protocol" in config._PROJECT_CREDS_DIR
+    # Derived from this package's location, not hardcoded to one host.
+    # KAN-281: this used to assert the literal deploy-box path
+    # "/home/ubuntu/dao_protocol" -- which only ever passed on the Edgar host and
+    # failed on every GitHub runner (CI checks the repo out somewhere else).
+    # The intent is the DERIVATION, so assert that: the creds dir must be
+    # <repo root>/config/google, where repo root is wherever THIS imported
+    # package actually lives.
+    repo_root = Path(config.__file__).resolve().parents[2]
+    assert Path(config._PROJECT_CREDS_DIR).resolve() == repo_root / "config" / "google"
     # The legacy Edgar-box dir must still survive as a final fallback.
     assert config._LEGACY_CREDS_DIR in _REAL_BUILTIN_CREDS_DIRS

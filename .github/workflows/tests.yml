@@ -1,0 +1,47 @@
+name: tests
+
+# KAN-281: the repo had NO CI test workflow before this -- only publish
+# workflows. This runs lint + the full suite on every PR.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: ruff + pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-server.txt
+          pip install -e ".[dev]"
+
+      - name: Ruff (pinned rules in pyproject.toml)
+        run: ruff check .
+
+      - name: Pytest
+        run: |
+          # Ticket KAN-281 requires
+          #   --cov=truesight_dao_client/server/native --cov-fail-under=100
+          # The native package does not exist until KAN-281 PR 2 lands it, so
+          # before then coverage would read 0% and a 100% floor would fail a
+          # fully green tree. The flag is therefore armed conditionally: it turns
+          # itself on the moment PR 2 creates the package, with no edit to this
+          # file. Deliberate, and called out in KAN-281 for Gary's review.
+          if [ -d truesight_dao_client/server/native ]; then
+            COV="--cov=truesight_dao_client/server/native --cov-report=term-missing --cov-fail-under=100"
+          else
+            COV=""
+            echo "::notice::truesight_dao_client/server/native absent (KAN-281 PR 2) -- 100% coverage gate deferred"
+          fi
+          python -m pytest -q $COV
