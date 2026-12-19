@@ -64,3 +64,58 @@ include = ["truesight_dao_client*"]
 
 [tool.setuptools.package-data]
 truesight_dao_client = ["server/data/*.json"]
+
+# ---------------------------------------------------------------------------
+# Dev/test tooling (KAN-281). CI installs these via `pip install -e ".[dev]"`.
+# ---------------------------------------------------------------------------
+[project.optional-dependencies]
+dev = [
+  "pytest>=7.4",
+  "pytest-cov>=4.1",
+  "ruff>=0.5",
+]
+
+[tool.pytest.ini_options]
+# Two test roots: the top-level suite and the client-package suite. Both must be
+# collected -- the top-level suite alone silently skips 10 tests.
+testpaths = ["tests", "truesight_dao_client/tests"]
+
+[tool.coverage.run]
+# Ticket KAN-281 asks for branch coverage. `source` is deliberately NOT set here:
+# the CI invocation passes --cov=<path> explicitly, and the path it targets
+# (truesight_dao_client/server/native) does not exist until KAN-281 PR 2.
+branch = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+# Pinned explicitly (this is ruff's default set, written down so CI cannot drift
+# when a ruff upgrade changes defaults). Burn-down of the ignores below is
+# tracked separately -- do NOT widen this select to buy a green build.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Pre-existing lint debt, measured on main @ a1c54f1. Each entry is the exact set
+# of codes that file currently trips; it is not a blanket ignore. New files get
+# NO ignores. Remove an entry as its file is cleaned up.
+"auth.py" = ["F401"]
+"dapp_digital_signature_onboarding/demo_edgar_digital_signature_sheet_flow.py" = ["F401", "F841"]
+"scripts/process_repackaging_settlement.py" = ["F541"]
+"tests/test_bugsnag.py" = ["F401"]
+"tests/test_email_registration.py" = ["E402"]
+"tests/test_qr_code_check.py" = ["E702"]
+"tests/test_qr_registered.py" = ["E401"]
+"truesight_dao_client/auth.py" = ["F401"]
+"truesight_dao_client/modules/add_hit_list_store.py" = ["F401"]
+"truesight_dao_client/modules/batch_qr_generator.py" = ["F401"]
+"truesight_dao_client/modules/onboard_partner.py" = ["F401", "F541"]
+"truesight_dao_client/modules/report_ai_agent_contribution.py" = ["F401"]
+"truesight_dao_client/modules/report_contribution.py" = ["E741"]
+"truesight_dao_client/modules/update_store.py" = ["F401"]
+"truesight_dao_client/server/routes/dao.py" = ["F401", "F841"]
+"truesight_dao_client/server/routes/query.py" = ["F401", "F811"]
+"truesight_dao_client/server/sheets/subscription_fulfillment_queue.py" = ["F401", "F841"]
+"truesight_dao_client/tests/test_post_repackaging_cleanup.py" = ["F401"]
+"truesight_dao_client/validators.py" = ["E741"]

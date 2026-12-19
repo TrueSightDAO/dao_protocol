@@ -55,13 +55,25 @@ def _resolve_sa_path(filename: str, creds_dirs: list[str]) -> str:
 
     If none exist, fall back to the legacy Edgar-box path so error messages name
     a concrete location rather than an empty string.
+
+    KAN-281: a probe dir that is not readable by this process must not abort the
+    search. ``Path.is_file()`` re-raises ``PermissionError`` (a subclass of
+    OSError) on Python 3.10 rather than returning False, so a probe dir like
+    ``/home/ubuntu/sentiment_importer/config`` -- owned by another user -- made
+    every Settings() instantiation raise EACCES on a host that is not the Edgar
+    box (e.g. a GitHub runner). Skipping unreadable candidates is strictly more
+    forgiving: the search continues to the next dir, and if nothing is found the
+    legacy fallback string is still returned.
     """
     for d in creds_dirs:
         if not d:
             continue
         candidate = Path(d) / filename
-        if candidate.is_file():
-            return str(candidate)
+        try:
+            if candidate.is_file():
+                return str(candidate)
+        except OSError:
+            continue
     return str(Path(_LEGACY_CREDS_DIR) / filename)
 
 

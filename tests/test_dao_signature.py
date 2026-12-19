@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from truesight_dao_client.server.crypto import verify
 from truesight_dao_client.server.main import create_app
+from truesight_dao_client.server.routes import dao
 from truesight_dao_client.server.sheets import contributors_digital_signatures as sigs
 
 client = TestClient(create_app())

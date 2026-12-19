@@ -37,7 +37,12 @@ def test_payout_event_is_the_only_payout_route():
         for tag in tag_tuple:
             if "PAYOUT" in tag.strip().upper():
                 routed.append(tag)
-    assert routed == [TAG], f"unexpected payout-family routes: {routed}"
+    # KAN-281: was `assert routed == [TAG]`. That pin went stale when the sibling
+    # [PAYOUT REGISTRATION] (declaring the PIX key a payout is paid to) was routed
+    # to its own GAS sink in #180 / d11b95f. The invariant this test actually
+    # guards is narrower: [PAYOUT EVENT] IS routed, and no separate farmer-payment
+    # tag was invented. Assert exactly that.
+    assert TAG in routed, f"[PAYOUT EVENT] is not routed: {routed}"
     assert not any("FARMER" in t.upper() for t in routed)
 
 

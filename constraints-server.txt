@@ -1,0 +1,35 @@
+# KAN-281 PR 1 -- server dependency constraints, mirrored from the versions the
+# dao_protocol service actually runs with in Edgar's .venv.
+#
+# WHY THIS FILE EXISTS
+# --------------------
+# `requirements-server.txt` carries FLOORS ONLY (`fastapi>=0.110.0` and friends),
+# so any fresh install resolves whatever is newest. CI resolved fastapi 0.162.5 /
+# starlette 1.7.0, and under that version set `app.routes` no longer exposes the
+# paths of included routers -- tests/test_stripe_webhook.py's
+# `assert "/stripe/webhook" in paths` failed with a route set of
+# {'/', '/openapi.json', None, '/docs', '/docs/oauth2-redirect', '/redoc'}.
+# That is version drift, not a routing bug: the code is fine, the environment
+# was wrong.
+#
+# Pinning CI (and any host) to the versions Edgar runs means CI tests what
+# production runs instead of testing the latest release. Install with:
+#
+#   pip install -r requirements-server.txt -c constraints-server.txt
+#   pip install -e ".[dev]"              -c constraints-server.txt
+#
+# Snapshotted from Edgar's .venv (KAN-281 PR 1 review, 2026-12-19).
+#
+# FOLLOW-UP -> KAN-298 (separate ticket, NOT this PR): the floors-only
+# requirements-server.txt means a fresh install on Edgar would also pull
+# fastapi 0.162.x and could break router-path introspection the same way.
+# Turning these pins into real pins in requirements-server.txt is a deploy-side
+# change and needs its own review. Tracked as KAN-298.
+anyio==4.13.0
+fastapi==0.136.3
+httpx==0.28.1
+pydantic==2.13.4
+pydantic-settings==2.14.1
+pydantic_core==2.46.4
+starlette==1.2.0
+uvicorn==0.48.0
