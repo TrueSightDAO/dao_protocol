@@ -75,6 +75,58 @@ def test_falls_back_to_legacy_path_when_nothing_exists(tmp_path):
     assert s.google_sa_json == f"{config._LEGACY_CREDS_DIR}/edgar_dapp_listener_key.json"
 
 
+def test_unreadable_probe_dir_falls_through_to_the_next(tmp_path, monkeypatch):
+    """KAN-281: an unreadable probe dir must not abort the credential search.
+
+    ``Path.is_file()`` re-raises ``PermissionError`` on Python 3.10 rather than
+    returning False. The built-in legacy Edgar-box dir
+    (``/home/ubuntu/sentiment_importer/config``) exists but belongs to another
+    user on a GitHub runner, so every ``Settings()`` instantiation raised EACCES
+    and CI died at collection with 20 collection errors / 0 tests run. The
+    resolver must skip the unreadable candidate and keep looking.
+    """
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir()
+    readable = tmp_path / "readable"
+    readable.mkdir()
+    _write_keys(readable)
+    # google_creds_dir is probed first (and is unreadable); GOOGLE_CREDS_DIR second.
+    monkeypatch.setenv("GOOGLE_CREDS_DIR", str(readable))
+
+    real_is_file = Path.is_file
+
+    def fake_is_file(self):
+        if self.parent == unreadable:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+
+    s = Settings(google_creds_dir=str(unreadable))
+    assert s.google_sa_json == str(readable / "edgar_dapp_listener_key.json")
+
+
+def test_all_probe_dirs_unreadable_still_returns_legacy_path(monkeypatch):
+    """Even when every candidate raises EACCES, we return the legacy fallback
+    string instead of propagating -- the eventual error stays actionable."""
+    calls = []
+
+    def always_eacces(self):
+        # Only absolute paths: pydantic-settings reads ``.env`` (a RELATIVE path)
+        # through the same ``Path.is_file``, and blowing up there would test
+        # pydantic, not us.
+        if self.is_absolute():
+            calls.append(self)
+            raise PermissionError(13, "Permission denied", str(self))
+        return False
+
+    monkeypatch.setattr(Path, "is_file", always_eacces)
+    s = Settings(google_creds_dir="/some/unreadable/dir", _env_file=None)
+    assert s.google_sa_json == f"{config._LEGACY_CREDS_DIR}/edgar_dapp_listener_key.json"
+    # Guards against a silently-useless test: the probe really did run and swallow.
+    assert calls, "Path.is_file was never called -- the test proved nothing"
+
+
 # Captured at MODULE IMPORT, i.e. before the autouse fixture above replaces
 # ``_BUILTIN_CREDS_DIRS`` with ``()``. Asserting on the live attribute inside a
 # test would only ever observe the fixture's stub, not the shipped default.
