@@ -113,3 +113,45 @@ def test_since_is_passed_through(cli, tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "shadowed events: 1" in out
     assert "old" not in out
+
+
+def test_an_empty_log_exits_1_not_0(cli, tmp_path, capsys, monkeypatch):
+    """Zero evidence is not a green light: an empty log must not exit 0."""
+    monkeypatch.setitem(parity.READERS, "sales", lambda e: e["plan"])
+    log = _log(tmp_path / "s.jsonl", [])
+    try:
+        rc = cli.main(["--flow", "sales", "--log", log])
+    finally:
+        parity.READERS.pop("sales", None)
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "shadowed events: 0" in out
+    assert "GATE B EVIDENCE: NOT CLEAN (only 0 matched, need at least 1)" in out
+
+
+def test_min_events_flag_is_passed_to_compare(cli, tmp_path, capsys, monkeypatch):
+    monkeypatch.setitem(parity.READERS, "sales", lambda e: e["plan"])
+    log = _log(tmp_path / "s.jsonl", [_entry()])
+    try:
+        ok = cli.main(["--flow", "sales", "--log", log, "--min-events", "1"])
+        capsys.readouterr()
+        short = cli.main(["--flow", "sales", "--log", log, "--min-events", "3"])
+    finally:
+        parity.READERS.pop("sales", None)
+    assert ok == 0
+    assert short == 1
+    out = capsys.readouterr().out
+    assert "matched needed for clean: 3" in out
+    assert "only 1 matched, need at least 3" in out
+
+
+def test_a_mismatch_detail_never_carries_the_raw_reader_value(cli, tmp_path, capsys, monkeypatch):
+    monkeypatch.setitem(parity.READERS, "sales", lambda e: {"appends": [["alice@x.com", 9]]})
+    log = _log(tmp_path / "s.jsonl", [_entry(plan={"appends": [["alice@x.com", 1]]})])
+    try:
+        rc = cli.main(["--flow", "sales", "--log", log])
+    finally:
+        parity.READERS.pop("sales", None)
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "alice@x.com" not in out

@@ -16,7 +16,21 @@ than counted as a mismatch: absence of evidence is not parity, and it is not
 divergence either.
 
 A flow's evidence for Gate B is the match rate this module computes: ``N/N``
-plans identical to the live write, with no ``unparifiable`` and no ``mismatch``.
+plans identical to the live write, with no ``unparifiable`` and no ``mismatch``
+-- AND at least ``min_events`` of them, because zero evidence is not parity
+either (an empty log must not read as CLEAN).
+
+Both sides of the diff are masked (:func:`shadow.mask_pii_value`) before they
+are compared. The logged plan is already masked at write time, but the *reader*
+talks to the live sheet and returns raw values -- so an unmasked reader output
+could never match a masked plan (every PII-carrying flow would read as a
+permanent mismatch), and it would also paste the raw value into
+``ParityRow.detail``, i.e. into the report. Masking both sides makes the
+comparison symmetric and keeps PII out of the report; the price is that a
+difference living only inside a masked span (the local part of an email, a PIX
+key's middle digits) reads as a match. That is the right trade for a log that
+must never carry PII, and :func:`shadow.mask_pii` keeps enough tail digits that
+most key differences still show.
 """
 
 from __future__ import annotations
@@ -26,6 +40,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+
+from .shadow import mask_pii_value
 
 MATCH = "match"
 MISMATCH = "mismatch"
@@ -62,6 +78,9 @@ class ParityReport:
 
     flow: str
     rows: list[ParityRow] = field(default_factory=list)
+    #: How many matched rows Gate B needs before the evidence counts. Default 1,
+    #: so an empty log (or one where nothing matched) is never CLEAN.
+    min_events: int = 1
 
     @property
     def matched(self) -> int:
@@ -85,8 +104,25 @@ class ParityReport:
 
     @property
     def clean(self) -> bool:
-        """True iff every comparable row matched AND nothing was unparifiable."""
-        return self.mismatched == 0 and self.unparifiable == 0
+        """True iff nothing diverged, nothing was unparifiable, AND there is evidence.
+
+        ``matched >= min_events`` is the third condition and it is the one that
+        stops `compare("sales", [])` -- or a log where every entry was skipped --
+        from reporting CLEAN on no evidence at all.
+        """
+        return self.mismatched == 0 and self.unparifiable == 0 and self.matched >= self.min_events
+
+    @property
+    def not_clean_reasons(self) -> list[str]:
+        """Why :attr:`clean` is False, in the order a reader would ask."""
+        reasons: list[str] = []
+        if self.mismatched:
+            reasons.append(f"{self.mismatched} mismatch(es)")
+        if self.unparifiable:
+            reasons.append(f"{self.unparifiable} unparifiable")
+        if self.matched < self.min_events:
+            reasons.append(f"only {self.matched} matched, need at least {self.min_events}")
+        return reasons
 
 
 def load_entries(
@@ -132,12 +168,21 @@ def _diff(expected: Any, actual: Any, prefix: str = "") -> list[str]:
 
 
 def compare(
-    flow: str, entries: list[dict], readers: dict[str, ReaderFn] | None = None
+    flow: str,
+    entries: list[dict],
+    readers: dict[str, ReaderFn] | None = None,
+    *,
+    min_events: int = 1,
 ) -> ParityReport:
-    """Compare every shadowed entry against the live write, one row each."""
+    """Compare every shadowed entry against the live write, one row each.
+
+    ``min_events`` is how many matched rows the report needs before ``clean``
+    can be True. Default 1: an empty log, or one where nothing matched, is NOT
+    clean -- it is evidence of nothing.
+    """
     registry = READERS if readers is None else readers
     reader = registry.get(flow)
-    report = ParityReport(flow=flow)
+    report = ParityReport(flow=flow, min_events=min_events)
     for entry in entries:
         if entry.get("status") != "shadowed":
             continue
@@ -166,7 +211,7 @@ def compare(
                 )
             )
             continue
-        actual = reader(entry)
+        actual = mask_pii_value(reader(entry))
         if actual is None:
             report.rows.append(
                 ParityRow(
@@ -174,7 +219,13 @@ def compare(
                 )
             )
             continue
-        diffs = _diff(entry.get("plan"), actual)
+        # Mask the EXPECTED side too, not just the reader output. The log is
+        # written masked, so this is normally a no-op -- but a line can predate
+        # the mask, be hand-written, or come from a flow that returned a value
+        # the masker had not seen. Masking both sides is what makes the diff
+        # symmetric AND is the invariant that keeps raw PII out of
+        # ParityRow.detail (which is printed into the Gate B report).
+        diffs = _diff(mask_pii_value(entry.get("plan")), actual)
         if diffs:
             report.rows.append(ParityRow(**row, verdict=MISMATCH, detail="; ".join(diffs)))
         else:
@@ -191,11 +242,17 @@ def render(report: ParityReport) -> str:
     )
     if report.unparifiable:
         lines.append(f"unparifiable: {report.unparifiable}")
+    if report.min_events != 1:
+        lines.append(f"matched needed for clean: {report.min_events}")
     for row in report.rows:
         mark = {MATCH: "OK  ", MISMATCH: "DIFF", UNPARIFIABLE: "SKIP"}[row.verdict]
         suffix = f" -- {row.detail}" if row.detail else ""
         lines.append(f"{mark} {row.ts} {row.dedupe_key or '-'}{suffix}")
-    lines.append("GATE B EVIDENCE: " + ("CLEAN" if report.clean else "NOT CLEAN"))
+    verdict = "CLEAN" if report.clean else "NOT CLEAN"
+    reasons = report.not_clean_reasons
+    if reasons:
+        verdict = f"{verdict} ({'; '.join(reasons)})"
+    lines.append("GATE B EVIDENCE: " + verdict)
     return "\n".join(lines)
 
 

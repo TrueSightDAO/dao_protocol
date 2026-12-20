@@ -242,7 +242,8 @@ def test_render_shows_the_rate_the_marks_and_the_verdict():
     assert "OK   2026-12-01T10:00:00+00:00 a" in text
     assert "DIFF 2026-12-01T10:00:00+00:00 b -- " in text
     assert "SKIP 2026-12-01T10:00:00+00:00 -" in text
-    assert text.endswith("GATE B EVIDENCE: NOT CLEAN")
+    assert "GATE B EVIDENCE: NOT CLEAN" in text
+    assert "GATE B EVIDENCE: NOT CLEAN (1 mismatch(es); 1 unparifiable)" in text
 
 
 def test_render_of_a_clean_report_says_clean():
@@ -253,10 +254,12 @@ def test_render_of_a_clean_report_says_clean():
 
 
 def test_render_of_an_empty_report_prints_no_rows():
+    """An empty log renders no rows AND is NOT clean -- zero evidence is not parity."""
     report = parity.compare("sales", [], {})
     lines = parity.render(report).splitlines()
     assert lines[0] == "flow: sales"
-    assert lines[-1] == "GATE B EVIDENCE: CLEAN"
+    assert lines[1] == "shadowed events: 0"
+    assert lines[-1] == "GATE B EVIDENCE: NOT CLEAN (only 0 matched, need at least 1)"
 
 
 # --- --since normalisation ------------------------------------------------
@@ -292,3 +295,78 @@ def test_a_reader_registered_for_a_flow_is_used_by_compare():
         assert [r.verdict for r in report.rows] == [parity.MATCH]
     finally:
         parity.READERS.pop("sales", None)
+
+
+# --- the reader's output is masked too (PR 3 review, blocker 1) ------------
+
+
+def test_a_plan_carrying_an_email_still_matches_a_raw_reader():
+    """The logged plan is masked at write time, so the reader side must be masked too.
+
+    Without this the comparison is asymmetric and every PII-carrying flow reads as
+    a permanent mismatch: plan {"appends": [["***@x.com", 1]]} vs a reader that
+    returns the raw sheet value ["alice@x.com", 1].
+    """
+    entry = _entry(dedupe_key="hk-1", plan={"appends": [["***@x.com", 1]]})
+    report = parity.compare(
+        "sales", [entry], {"sales": lambda e: {"appends": [["alice@x.com", 1]]}}
+    )
+    assert report.rows[0].verdict == parity.MATCH, report.rows[0].detail
+    assert report.clean is True
+
+
+def test_a_pix_key_in_the_reader_output_is_masked_the_same_way():
+    entry = _entry(dedupe_key="hk-1", plan={"payout": "PIX ***09"})
+    report = parity.compare("sales", [entry], {"sales": lambda e: {"payout": "PIX 123.456.789-09"}})
+    assert report.rows[0].verdict == parity.MATCH
+
+
+def test_the_raw_reader_value_never_reaches_detail_or_the_report():
+    """A mismatch must not become the second door for PII into the report."""
+    entry = _entry(dedupe_key="hk-1", plan={"appends": [["alice@x.com", 1]]})
+    report = parity.compare(
+        "sales", [entry], {"sales": lambda e: {"appends": [["alice@x.com", 2]]}}
+    )
+    row = report.rows[0]
+    assert row.verdict == parity.MISMATCH
+    assert "alice@x.com" not in row.detail
+    assert "alice@x.com" not in json.dumps(row.__dict__)
+    assert "alice@x.com" not in parity.render(report)
+    assert "***@x.com" in row.detail
+
+
+# --- the evidence floor: matched >= min_events (PR 3 review, blocker 2) ----
+
+
+def test_an_empty_log_is_not_clean():
+    """A zero-evidence run must not hand Gate B a green light."""
+    report = parity.compare("sales", [], {"sales": lambda e: e["plan"]})
+    assert report.matched == 0
+    assert report.clean is False
+    assert report.not_clean_reasons == ["only 0 matched, need at least 1"]
+
+
+def test_a_log_of_only_skipped_entries_is_not_clean():
+    report = parity.compare("sales", [_entry(dedupe_key=None)], {"sales": lambda e: e["plan"]})
+    assert report.matched == 0
+    assert report.clean is False
+
+
+def test_min_events_raises_the_bar_for_clean():
+    entries = [_entry(dedupe_key=str(i)) for i in range(2)]
+    reader = {"sales": lambda e: e["plan"]}
+    two = parity.compare("sales", entries, reader, min_events=2)
+    assert two.clean is True
+    three = parity.compare("sales", entries, reader, min_events=3)
+    assert three.matched == 2
+    assert three.clean is False
+    assert three.not_clean_reasons == ["only 2 matched, need at least 3"]
+
+
+def test_render_prints_the_floor_only_when_it_is_not_the_default():
+    entries = [_entry(dedupe_key=str(i)) for i in range(2)]
+    reader = {"sales": lambda e: e["plan"]}
+    assert "matched needed for clean" not in parity.render(parity.compare("sales", entries, reader))
+    text = parity.render(parity.compare("sales", entries, reader, min_events=5))
+    assert "matched needed for clean: 5" in text
+    assert text.endswith("GATE B EVIDENCE: NOT CLEAN (only 2 matched, need at least 5)")

@@ -12,8 +12,13 @@ Usage:
     python3 scripts/native_parity_report.py --flow sales
     python3 scripts/native_parity_report.py --flow sales --since 2026-12-01
     python3 scripts/native_parity_report.py --flow sales --log /tmp/native_shadow.jsonl
+    python3 scripts/native_parity_report.py --flow sales --min-events 25
 
 Exit codes: 0 clean, 1 not clean, 2 the log could not be read.
+
+``--min-events`` (default 1) is the evidence floor: a clean verdict needs at
+least that many MATCHED events. Without it an empty log -- or one where every
+entry was skipped as unparifiable -- would report CLEAN on zero evidence.
 """
 
 from __future__ import annotations
@@ -31,6 +36,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--flow", required=True, help="flow name, e.g. sales")
     parser.add_argument("--log", default=None, help="shadow log path (default: the host path)")
     parser.add_argument("--since", default=None, help="ISO date/datetime lower bound")
+    parser.add_argument(
+        "--min-events",
+        type=int,
+        default=1,
+        help="how many matched events a CLEAN verdict needs (default: 1)",
+    )
     return parser
 
 
@@ -46,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"native_parity_report: no shadow log at {path}", file=sys.stderr)
         return 2
     entries = parity.load_entries(path, flow=args.flow, since=since)
-    report = parity.compare(args.flow, entries)
+    report = parity.compare(args.flow, entries, min_events=args.min_events)
     print(parity.render(report))
     return 0 if report.clean else 1
 
