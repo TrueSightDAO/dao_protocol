@@ -31,6 +31,10 @@ MATCH = "match"
 MISMATCH = "mismatch"
 UNPARIFIABLE = "unparifiable"
 
+# A dedupe key that already carries a mask was PII in disguise (see shadow.mask_pii).
+# It cannot be joined to the live write -- and must not be un-masked to try.
+MASK_MARKER = "***"
+
 ReaderFn = Callable[[dict], Any]
 
 # flow name -> reader. Registered by the flow itself (KAN-282 onwards), e.g.
@@ -148,6 +152,18 @@ def compare(
         if not entry.get("dedupe_key"):
             report.rows.append(
                 ParityRow(**row, verdict=UNPARIFIABLE, detail="shadow entry carries no dedupe_key")
+            )
+            continue
+        if MASK_MARKER in str(entry.get("dedupe_key")):
+            report.rows.append(
+                ParityRow(
+                    **row,
+                    verdict=UNPARIFIABLE,
+                    detail=(
+                        "dedupe_key was masked -- a dedupe key must not carry PII; "
+                        "use a stable non-PII id (QR code, hash) so parity can join"
+                    ),
+                )
             )
             continue
         actual = reader(entry)

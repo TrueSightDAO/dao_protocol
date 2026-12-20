@@ -142,6 +142,26 @@ def test_an_entry_without_a_dedupe_key_is_unparifiable():
     assert "no dedupe_key" in report.rows[0].detail
 
 
+def test_a_masked_dedupe_key_is_unparifiable_never_joined():
+    """A key that carries PII was masked in the log -- so it cannot be joined.
+
+    The alternative (un-masking it, or joining on a mask) would either leak the
+    key or silently call unrelated rows a match. Neither is acceptable: say so.
+    """
+    calls = []
+
+    def reader(entry):
+        calls.append(entry)
+        return entry["plan"]
+
+    entry = _entry(dedupe_key="***@truesight.me", plan={"rows": [{"qty": 1}]})
+    report = parity.compare("sales", [entry], readers={"sales": reader})
+    assert [r.verdict for r in report.rows] == [parity.UNPARIFIABLE]
+    assert "dedupe_key was masked" in report.rows[0].detail
+    assert calls == [], "the reader must not be called on a masked key"
+    assert report.clean is False
+
+
 def test_a_reader_that_finds_nothing_is_unparifiable():
     """Apps Script wrote nothing for the key -- absent, not equal."""
     report = parity.compare("sales", [_entry()], {"sales": lambda e: None})

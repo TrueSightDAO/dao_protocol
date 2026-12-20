@@ -17,7 +17,11 @@ without knowing anything about what the flow *does*:
 * ``dedupe_key``     -- optional ``text -> key`` callable naming the dedupe key
                         for a submission. The shadow log records it so
                         :mod:`parity` can join a shadowed plan to the row Apps
-                        Script actually wrote (KAN-281 PR 3).
+                        Script actually wrote (KAN-281 PR 3). **It must be a
+                        stable NON-PII id** (a QR code, a hash): the log masks
+                        the key like everything else, and a masked key cannot
+                        be joined -- :mod:`parity` reports that entry
+                        ``unparifiable`` rather than leaking it.
 
 Unit 2 registers **no** flows, so ``REGISTRY`` is empty and no event can take a
 native path. Flows arrive one per ticket in KAN-282 onwards.

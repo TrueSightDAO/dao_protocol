@@ -154,6 +154,76 @@ def test_record_masks_the_body_before_it_lands(tmp_path):
     assert "***@truesight.me" in raw
 
 
+# --- mask_pii_value: the plan is where the PII actually is -----------------
+#
+# Masking only the submission *text* claimed "PII never lands here" while the
+# plan beside it carried the contributor's email and PIX key in the rows it
+# wanted to append. These pin the recursive mask.
+
+
+def test_mask_pii_value_masks_a_string_leaves_a_number_alone():
+    """Non-strings are untouched -- echoing str(1) back would fake a mismatch."""
+    assert shadow.mask_pii_value("gary@truesight.me") == "***@truesight.me"
+    assert shadow.mask_pii_value(1) == 1
+    assert shadow.mask_pii_value(None) is None
+    assert shadow.mask_pii_value(True) is True
+
+
+def test_mask_pii_value_reaches_every_string_leaf_of_a_dict():
+    """A plan row is a dict; every value in it has to be masked."""
+    plan = {"rows": [{"email": "gary@truesight.me", "pix": "123.456.789-09"}], "qty": 2}
+    masked = shadow.mask_pii_value(plan)
+    assert masked["rows"][0]["email"] == "***@truesight.me"
+    assert masked["rows"][0]["pix"] == "***09"
+    assert masked["qty"] == 2
+
+
+def test_mask_pii_value_walks_lists_and_tuples():
+    assert shadow.mask_pii_value(["gary@truesight.me", 7]) == ["***@truesight.me", 7]
+    assert shadow.mask_pii_value(("a@b.co", 1)) == ["***@b.co", 1]
+
+
+def test_mask_pii_value_stringifies_and_masks_a_dataclass_instance():
+    """json.dumps would flatten a dataclass with default=str, verbatim."""
+
+    @dataclass
+    class Plan:
+        email: str
+
+    masked = shadow.mask_pii_value(Plan(email="gary@truesight.me"))
+    assert isinstance(masked, str) and "gary@truesight.me" not in masked
+    assert "***@truesight.me" in masked
+
+
+def test_mask_pii_value_leaves_a_dataclass_type_alone():
+    """A class object is not a plan -- it must fall through to default=str."""
+
+    @dataclass
+    class Plan:
+        email: str
+
+    assert shadow.mask_pii_value(Plan) is Plan
+
+
+def test_record_masks_the_plan_and_the_dedupe_key_too(tmp_path):
+    path = tmp_path / "s.jsonl"
+    shadow.record(
+        flow="sales",
+        mode="shadow",
+        status="shadowed",
+        text="t",
+        plan={"rows": [{"email": "gary@truesight.me", "pix": "123.456.789-09"}]},
+        dedupe_key="gary@truesight.me",
+        path=path,
+    )
+    raw = path.read_text(encoding="utf-8")
+    assert "gary@truesight.me" not in raw
+    assert "123.456.789-09" not in raw
+    entry = _read(path)[0]
+    assert entry["dedupe_key"] == "***@truesight.me"
+    assert entry["plan"]["rows"][0]["pix"] == "***09"
+
+
 def test_record_appends_rather_than_overwrites(tmp_path):
     path = tmp_path / "s.jsonl"
     for key in ("a", "b"):
