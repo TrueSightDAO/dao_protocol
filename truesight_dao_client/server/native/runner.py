@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from ..config import get_settings
 from .base import FlowSpec, NativeContext, flows_for_tags
 from .locks import spreadsheet_lock
+from .shadow import record as record_shadow
 
 logger = logging.getLogger("dao_protocol.native")
 
@@ -109,6 +110,17 @@ def _report(exc: BaseException, flow: str) -> None:
         logger.warning("native: Bugsnag reporting itself failed for flow %s", flow, exc_info=True)
 
 
+def _dedupe_key(spec: FlowSpec, text: str) -> str | None:
+    """The submission's dedupe key, or None when the flow cannot name one.
+
+    A flow that has not declared one is not a failure -- the shadow entry is
+    still written, and the parity report reports it as ``unparifiable``.
+    """
+    if spec.dedupe_key is None:
+        return None
+    return spec.dedupe_key(text)
+
+
 def _run_one(spec: FlowSpec, text: str, mode: str) -> RunResult:
     """Run (or shadow, or duplicate-check) one flow. Raises on handler failure."""
     if spec.handler is None:
@@ -122,7 +134,19 @@ def _run_one(spec: FlowSpec, text: str, mode: str) -> RunResult:
         # worker may have appended in between.
         if spec.seen is not None and spec.seen(text):
             return RunResult(spec.name, mode, DUPLICATE)
-        spec.handler(ctx)
+        plan = spec.handler(ctx)
+        if mode == MODE_SHADOW:
+            # KAN-281 PR 3: the plan a shadowed handler computed is the evidence
+            # Gate B is decided on -- log it so parity can diff it against what
+            # Apps Script wrote for the same submission. Never appends.
+            record_shadow(
+                flow=spec.name,
+                mode=mode,
+                status=SHADOWED,
+                text=text,
+                plan=plan,
+                dedupe_key=_dedupe_key(spec, text),
+            )
     return RunResult(spec.name, mode, SHADOWED if mode == MODE_SHADOW else SUCCEEDED)
 
 

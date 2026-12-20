@@ -14,6 +14,14 @@ without knowing anything about what the flow *does*:
                         reports as ``failed`` so it can never look like success.
 * ``seen``           -- optional dedupe probe, re-checked *inside* the lock
                         immediately before the handler appends.
+* ``dedupe_key``     -- optional ``text -> key`` callable naming the dedupe key
+                        for a submission. The shadow log records it so
+                        :mod:`parity` can join a shadowed plan to the row Apps
+                        Script actually wrote (KAN-281 PR 3). **It must be a
+                        stable NON-PII id** (a QR code, a hash): the log masks
+                        the key like everything else, and a masked key cannot
+                        be joined -- :mod:`parity` reports that entry
+                        ``unparifiable`` rather than leaking it.
 
 Unit 2 registers **no** flows, so ``REGISTRY`` is empty and no event can take a
 native path. Flows arrive one per ticket in KAN-282 onwards.
@@ -26,6 +34,7 @@ from typing import Any, Callable
 
 HandlerFn = Callable[["NativeContext"], Any]
 SeenFn = Callable[[str], bool]
+DedupeKeyFn = Callable[[str], str]
 
 
 @dataclass(frozen=True)
@@ -52,6 +61,7 @@ class FlowSpec:
     spreadsheet_id: str
     handler: HandlerFn | None = None
     seen: SeenFn | None = None
+    dedupe_key: DedupeKeyFn | None = None
 
 
 REGISTRY: dict[str, FlowSpec] = {}
