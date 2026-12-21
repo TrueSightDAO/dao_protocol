@@ -17,7 +17,9 @@ import os
 import re
 
 from .jobs import inventory_snapshot, webhook_trigger
+from .native import base as _native_base
 from .native import run_for_event
+from .native.runner import DUPLICATE, MODE_ON, SUCCEEDED
 
 logger = logging.getLogger("dao_protocol.dispatch")
 
@@ -371,15 +373,36 @@ def _webhook_url(env_key: str) -> str:
     return ""
 
 
-def dispatch_event(text: str) -> None:
+def _natively_handled(results) -> set[str]:
+    """GAS actions performed natively for this event (an ``on`` flow that succeeded)."""
+    handled: set[str] = set()
+    for r in results or []:
+        if getattr(r, "mode", None) == MODE_ON and getattr(r, "status", None) in (
+            SUCCEEDED,
+            DUPLICATE,
+        ):
+            spec = _native_base.REGISTRY.get(r.flow)
+            if spec is not None:
+                handled.update(spec.replaces_actions)
+    return handled
+
+
+def dispatch_event(text: str, intake=None, claimed: tuple = ()) -> None:
     text = text or ""
     # KAN-281 unit 2: give a natively-ported flow first refusal on this event.
     # `run_for_event` returns an empty list when the flow registry is empty or
     # every flow's mode is `off`, and it swallows+reports anything a handler
     # raises -- so every line below is reached exactly as it was before this
     # call existed. The Apps Script ping remains the fallback, never the victim.
+    # KAN-280: an `on` flow that succeeded replaces its GAS webhook targets, which
+    # are then skipped below; a failed or deferred flow leaves them firing.
+    handled: set[str] = set()
     try:
-        run_for_event(text)
+        if intake is None:
+            results = run_for_event(text)
+        else:
+            results = run_for_event(text, intake=intake, claimed=tuple(claimed))
+        handled = _natively_handled(results)
     except Exception:
         # The runner swallows its own failures (and reports them); this is the
         # belt-and-braces boundary so a broken native path can never cost the
@@ -389,6 +412,9 @@ def dispatch_event(text: str) -> None:
         tag_tuple = tags if isinstance(tags, tuple) else (tags,)
         if any(tag in text for tag in tag_tuple):
             for env_key, action in targets:
+                if action in handled:
+                    logger.info("dispatch: %s handled natively -- not pinging Apps Script", action)
+                    continue
                 url = _webhook_url(env_key)
                 if not url:
                     logger.warning(

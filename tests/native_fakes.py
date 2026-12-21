@@ -42,6 +42,9 @@ def make_spec(
     handler: Any = None,
     seen: Any = None,
     dedupe_key: Any = None,
+    claim: Any = None,
+    release: Any = None,
+    replaces_actions: tuple[str, ...] = (),
 ) -> FlowSpec:
     return FlowSpec(
         name=name,
@@ -50,4 +53,26 @@ def make_spec(
         handler=handler,
         seen=seen,
         dedupe_key=dedupe_key,
+        claim=claim,
+        release=release,
+        replaces_actions=replaces_actions,
     )
+
+
+class Recorder:
+    """A claim/release hook that records the metas it saw, optionally raising."""
+
+    def __init__(
+        self, exc: BaseException | None = None, log: list | None = None, tag: str = ""
+    ) -> None:
+        self.calls: list[Any] = []
+        self._exc = exc
+        self._log = log
+        self._tag = tag
+
+    def __call__(self, meta: Any) -> None:
+        self.calls.append(meta)
+        if self._log is not None:
+            self._log.append(self._tag)
+        if self._exc is not None:
+            raise self._exc

@@ -29,6 +29,8 @@ from ..config import get_settings
 from ..crypto import blind_index, verify
 from ..services import github_upload
 from ..sheets import contributors_digital_signatures as sigs
+from ..native import intake as native_intake
+from ..native.base import IntakeMeta
 from ..sheets import telegram_raw_log
 from ..sheets import base as sheets_base
 
@@ -674,14 +676,28 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
     is_sentinel = _resolve_sentinel_auth(
         verification_result if signature_verification == "success" else None
     )
+    # KAN-280: an `on` native flow claims the submission BEFORE the intake row
+    # exists, so the Apps Script cron (still enabled as the backstop) never sees
+    # the row without the flow's dedupe marker. No `on` flow -> nothing changes.
+    intake_meta = None
+    claimed: tuple = ()
+    id_kwargs: dict = {}
+    if signature_verification == "success" and native_intake.flows_to_claim(text or ""):
+        update_id, pre_message_id = telegram_raw_log.new_ids()
+        intake_meta = IntakeMeta(text=text or "", update_id=update_id, message_id=pre_message_id)
+        claimed = native_intake.claim(intake_meta)
+        id_kwargs = {"update_id": update_id, "message_id": pre_message_id}
     try:
         message_id = telegram_raw_log.add_record(
             text or "[No Text Provided]",
             signature_verification=signature_verification,
             governor_authority=governor_authority,
-            is_sentinel=is_sentinel)
+            is_sentinel=is_sentinel,
+            **id_kwargs)
         email_registration.mark_stage(stages, "chatlog_append")
     except telegram_raw_log.AppendFailure as exc:
+        if intake_meta is not None:
+            native_intake.release(intake_meta, claimed)
         # The intake row could NOT be appended and was verified absent on read-back.
         # Never report success for a submission we did not persist (that was the
         # 2026-09-18 "silent intake drop": 200 OK, no row, no log). 503 is retryable
@@ -771,7 +787,10 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
 
     # --- dispatch immediate processing in background ---
     if signature_verification == "success":
-        background.add_task(dispatch.dispatch_event, text)
+        if intake_meta is not None:
+            background.add_task(dispatch.dispatch_event, text, intake=intake_meta, claimed=claimed)
+        else:
+            background.add_task(dispatch.dispatch_event, text)
 
     return JSONResponse({
         "status": "ok",
