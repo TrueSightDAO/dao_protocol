@@ -128,10 +128,44 @@ def update_cell(spreadsheet_id: str, a1_range: str, value, key_path: str | None 
     )
 
 
+# "'Tab'!A:F", "Tab!A2:N", "'Tab'!A1:A" -> tab, first column, last column.
+_APPEND_RANGE_RE = re.compile(r"^(?P<tab>.+)!(?P<c1>[A-Z]+)\d*:(?P<c2>[A-Z]+)\d*$")
+
+
+def anchored_append_range(
+    spreadsheet_id: str, a1_range: str, key_path: str | None = None
+) -> str:
+    """Pin a ``values.append`` range to the first empty row after the tab's last row.
+
+    ``values.append`` does NOT append after the sheet's last row: it searches the given
+    range for a "table" and writes after THAT table. On a ledger tab with gaps or
+    partial rows the first table can end mid-sheet, and INSERT_ROWS then shoves every
+    row below it down. Reproduced 2026-12-21 on a copy of AGL13 ``Transactions``
+    (last row 240): ``append('Transactions!A:F')`` landed at row 119.
+
+    Anchoring at ``{c1}{last+1}:{c2}{last+1}`` makes the search start on an empty row,
+    so the row lands right after the last one. If another writer fills that row between
+    our read and the append, INSERT_ROWS inserts above it (it moves down one, nothing
+    is overwritten). OVERWRITE was tested and does overwrite in that race, so it is not
+    used. ``last`` is the last non-empty cell of the range's first column.
+    Ranges that do not look like ``Tab!X:Y`` are returned unchanged.
+    """
+    match = _APPEND_RANGE_RE.match(a1_range or "")
+    if not match:
+        return a1_range
+    tab, first_col, last_col = match.group("tab"), match.group("c1"), match.group("c2")
+    column = get_values(spreadsheet_id, f"{tab}!{first_col}:{first_col}", key_path=key_path)
+    row = len(column) + 1
+    return f"{tab}!{first_col}{row}:{last_col}{row}"
+
+
 def append_row(
     spreadsheet_id: str, a1_range: str, row_values: list, key_path: str | None = None
 ) -> dict:
-    """Append one row (Sheets `values.append`, USER_ENTERED, INSERT_ROWS).
+    """Append one row after the tab's last row (`values.append`, USER_ENTERED, INSERT_ROWS).
+
+    The range is pinned by `anchored_append_range` first: a bare `Tab!A:F` can land
+    mid-sheet.
 
     Numeric strings are coerced to numbers first (`coerce_row_numeric`) so a quantity
     can never land as text and be dropped by a derived `sum()` view.
@@ -142,7 +176,7 @@ def append_row(
         .values()
         .append(
             spreadsheetId=spreadsheet_id,
-            range=a1_range,
+            range=anchored_append_range(spreadsheet_id, a1_range, key_path=key_path),
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body={"values": [coerce_row_numeric(row_values)]},
@@ -164,7 +198,7 @@ def append_row_raw(
         .values()
         .append(
             spreadsheetId=spreadsheet_id,
-            range=a1_range,
+            range=anchored_append_range(spreadsheet_id, a1_range, key_path=key_path),
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body={"values": [row_values]},
