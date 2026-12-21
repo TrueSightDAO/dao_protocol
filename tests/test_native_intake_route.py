@@ -14,6 +14,7 @@ from truesight_dao_client.server import dispatch
 from truesight_dao_client.server.crypto import verify
 from truesight_dao_client.server.main import create_app
 from truesight_dao_client.server.native import intake as native_intake
+from truesight_dao_client.server.native import locks as native_locks
 from truesight_dao_client.server.routes import dao as dao_route
 from truesight_dao_client.server.sheets import base, telegram_raw_log
 
@@ -83,3 +84,53 @@ def test_new_ids_are_distinct_edgar_ids_and_add_record_uses_them(monkeypatch):
 
 def test_route_module_wires_the_native_intake():
     assert dao_route.native_intake is native_intake
+
+
+def _trap_lock(monkeypatch, order):
+    """Record the flock so its span can be asserted against claim/append."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def fake(spreadsheet_id, **k):
+        order.append(("lock-enter", spreadsheet_id))
+        try:
+            yield "/tmp/fake.lock"
+        finally:
+            order.append(("lock-exit", spreadsheet_id))
+
+    monkeypatch.setattr(native_locks, "spreadsheet_lock", fake)
+
+
+def test_the_lock_spans_the_claim_and_the_append(monkeypatch):
+    order: list = []
+    _arm(monkeypatch, order)
+    _trap_lock(monkeypatch, order)
+
+    def _add(text, **k):
+        order.append(("append", k.get("update_id")))
+        return k["message_id"]
+
+    monkeypatch.setattr(telegram_raw_log, "add_record", _add)
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+    r = client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert r.status_code == 200
+    assert [o[0] for o in order] == ["lock-enter", "claim", "append", "lock-exit"]
+
+
+def test_the_lock_is_taken_even_when_no_flow_claims(monkeypatch):
+    """An UNCLAIMED append can still steal the row another flow just predicted."""
+    order: list = []
+    monkeypatch.setattr(verify, "verify", lambda t: {"success": True, "message": "ok"})
+    monkeypatch.setattr(native_intake, "flows_to_claim", lambda text: [])
+    _trap_lock(monkeypatch, order)
+
+    def _add(text, **k):
+        order.append(("append", k.get("update_id")))
+        return "m1"
+
+    monkeypatch.setattr(telegram_raw_log, "add_record", _add)
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+    r = client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert r.status_code == 200
+    assert [o[0] for o in order] == ["lock-enter", "append", "lock-exit"]
+    assert order[0][1] == telegram_raw_log.SPREADSHEET_ID  # the chat-log sheet, not a per-flow one
