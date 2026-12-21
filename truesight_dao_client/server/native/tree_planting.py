@@ -591,7 +591,14 @@ def claim(meta: IntakeMeta) -> None:
 
 
 def release(meta: IntakeMeta) -> None:
-    """Blank the two belts so the Apps Script cron picks this event up instead."""
+    """Blank every belt the Apps Script cron reads, so it re-picks this event.
+
+    D (message id), H (file ids) and the tx column are the three belts
+    ``getProcessedMessageIds`` / ``getProcessedFileIds`` /
+    ``getProcessedRequestTxIds_`` read. H is blanked too because a partially
+    applied completion can have set it already -- leaving it behind would let
+    the cron skip the event forever with nothing written.
+    """
     row = _stub_row(meta.update_id)
     if row is None:
         return
@@ -600,6 +607,7 @@ def release(meta: IntakeMeta) -> None:
         [
             {"range": f"{_q(SUNMINT_TAB)}!A{row}", "values": [[""]]},
             {"range": f"{_q(SUNMINT_TAB)}!D{row}", "values": [[""]]},
+            {"range": f"{_q(SUNMINT_TAB)}!H{row}", "values": [[""]]},
             {"range": f"{_q(SUNMINT_TAB)}!{col_letter(_tx_column())}{row}", "values": [[""]]},
             {"range": f"{_q(SUNMINT_TAB)}!M{row}", "values": [[RELEASED_BY]]},
         ],

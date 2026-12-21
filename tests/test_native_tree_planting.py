@@ -783,6 +783,7 @@ def test_release_blanks_both_belts_so_the_apps_script_picks_the_event_up(fake):
     written = fake.cells(tp.SUNMINT_TAB)
     assert written["A2"] == ""
     assert written["D2"] == ""
+    assert written["H2"] == ""
     assert written["V2"] == ""
     assert written["M2"] == tp.RELEASED_BY
 
