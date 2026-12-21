@@ -92,10 +92,13 @@ TRANSFER_CURRENCY = "USD"
 CFR_PROGRAM_ACCOUNT = "CFR Anapu Farmer Payouts"
 CFR_ORIGIN_HOST = "cfr.truesight.me"
 
-# TODO(KAN-285): copy verbatim from TPL_MAIN_LEDGER_LEDGER_URLS (process_tree_planting_link.js
-# L62-65). Left EMPTY on purpose: an empty tuple books the cash pair for EVERY ledger, which is
-# the wrong shape for a main-routed QR. MUST be filled before this flow is armed.
-MAIN_LEDGER_LEDGER_URLS: tuple[str, ...] = ()
+# Ledger URLs whose sale-time "Cacao Tree To Be Planted" liability is booked on the MAIN ledger's
+# offchain transactions tab (not on their own sub-ledger), so no cash transfer is needed:
+# verbatim from TPL_MAIN_LEDGER_LEDGER_URLS (process_tree_planting_link.js L62-65).
+MAIN_LEDGER_LEDGER_URLS: tuple[str, ...] = (
+    "https://agroverse.shop/agl4",
+    "https://truesight.me/sunmint/main",
+)
 
 TRACKING_HEADERS = [
     "Row Number",
@@ -114,7 +117,15 @@ def _q(tab: str) -> str:
 
 
 def _col_letter(idx: int) -> str:
-    return chr(ord("A") + idx) if 0 <= idx < 26 else ""
+    """0-based column index -> A1 letters ("A", ..., "Z", "AA", "AC")."""
+    if idx < 0:
+        return ""
+    letters = ""
+    idx += 1
+    while idx:
+        idx, rem = divmod(idx - 1, 26)
+        letters = chr(ord("A") + rem) + letters
+    return letters
 
 
 def _cell(row: list, idx: int) -> str:
@@ -262,7 +273,7 @@ def resolve_tree_charge(tree_literal: str) -> float:
     rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A:U") or []
     for i, row in enumerate(rows):
         if i and _cell(row, 0).lower() == key:
-            return normalize_amount(row[TREE_CHARGE_COL] if len(row) > TREE_CHARGE_COL else "")
+            return normalize_amount(_cell(row, TREE_CHARGE_COL))
     return float("nan")
 
 
@@ -318,9 +329,7 @@ def compute_legs(
         )
     ]
     if source == "pool":
-        legs.append(
-            Leg("main", -1, POOL_LITERAL, "inventory", farmer, "N")
-        )
+        legs.append(Leg("main", -1, POOL_LITERAL, "inventory", farmer, "N"))
     if not qr_routes_to_main and amount is not None:
         value = normalize_amount(amount)
         if not value > 0 or value == float("inf"):
@@ -341,8 +350,7 @@ def resolve_sunmint_row(rows: list, txid: str, message_id: str) -> tuple[int, st
     message_id = str(message_id or "").strip()
 
     def status(ri: int) -> str:
-        row = rows[ri - 1] if 0 < ri <= len(rows) else []
-        return _cell(row, SM_STATUS_COL).upper()
+        return _cell(rows[ri - 1], SM_STATUS_COL).upper()
 
     if txid:
         hits = [k + 1 for k in range(1, len(rows)) if _cell(rows[k], SM_TXID_COL) == txid]
@@ -424,6 +432,7 @@ class Plan:
 def _refuse(plan: Plan, reason: str) -> Plan:
     plan.outcome = "REJECTED"
     plan.reason = reason
+    plan.refused.append(reason)
     return plan
 
 
@@ -439,7 +448,9 @@ def build_plan(event: Event, now: str) -> Plan:
     plan = Plan(qr_code=event.qr_code, description=event.updated_by, tracking={"G": now})
 
     if not event.qr_code or not (event.sunmint_message_id or event.sunmint_txid or event.plot_id):
-        return _refuse(plan, "Missing QR Code, or neither a SunMint Submission Message ID nor a Plot ID")
+        return _refuse(
+            plan, "Missing QR Code, or neither a SunMint Submission Message ID nor a Plot ID"
+        )
 
     operator = resolve_operator_name(event.public_signature)
     if not operator or not is_authorized_operator(operator):
