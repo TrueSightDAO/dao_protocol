@@ -55,9 +55,13 @@ class FakeLedger:
         self.writes: list = []
         self.empty_e1 = False
 
-    def get_values(self, spreadsheet_id, a1_range, key_path=None):
+    def get_values(self, spreadsheet_id, a1_range, key_path=None, value_render_option=None):
         assert spreadsheet_id == av.MAIN_LEDGER_ID
         assert key_path is None
+        # GAS reads these cells with Range.getValue(), which returns the RAW value. The Sheets
+        # API default (FORMATTED_VALUE) returns the cell's displayed text, which truncates a
+        # 2dp-formatted voting rights / circulating supply cell. Every read must ask for raw.
+        assert value_render_option == av.UNFORMATTED
         if f"'{av.LEDGER_TAB}'!E1" in a1_range:
             return [] if self.empty_e1 else [[self.e1]]
         for tab, rows in self.tabs.items():

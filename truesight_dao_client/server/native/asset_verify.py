@@ -71,16 +71,32 @@ class LedgerRows:
     voting_rights_circulated: object
 
 
+UNFORMATTED = "UNFORMATTED_VALUE"
+"""Mirrors GAS ``Range.getValue()``: raw, not displayed, values."""
+
+
 def _a1(tab: str, rng: str) -> str:
     return f"'{tab}'!{rng}"
 
 
 def read_ledger() -> LedgerRows:
-    """The four reads ``respondForSignature`` makes (E1 = voting_rights_circulated)."""
-    contact = sheets.get_values(MAIN_LEDGER_ID, _a1(CONTACT_TAB, "A:R"))
-    signatures = sheets.get_values(MAIN_LEDGER_ID, _a1(SIGNATURES_TAB, "A:E"))
-    voting = sheets.get_values(MAIN_LEDGER_ID, _a1(VOTING_TAB, "A:H"))
-    e1 = sheets.get_values(MAIN_LEDGER_ID, _a1(LEDGER_TAB, "E1"))
+    """The four reads ``respondForSignature`` makes (E1 = voting_rights_circulated).
+
+    Every read asks for UNFORMATTED_VALUE: GAS uses ``Range.getValue()``, which returns the raw
+    value, while the Sheets API default hands back the cell's *displayed* text -- a 2dp format
+    turned ``voting_rights`` 1040396.3553 into '1040396.36' and
+    ``voting_rights_circulated`` 2502899.25215 into '2502899.25'.
+    """
+    contact = sheets.get_values(
+        MAIN_LEDGER_ID, _a1(CONTACT_TAB, "A:R"), value_render_option=UNFORMATTED
+    )
+    signatures = sheets.get_values(
+        MAIN_LEDGER_ID, _a1(SIGNATURES_TAB, "A:E"), value_render_option=UNFORMATTED
+    )
+    voting = sheets.get_values(
+        MAIN_LEDGER_ID, _a1(VOTING_TAB, "A:H"), value_render_option=UNFORMATTED
+    )
+    e1 = sheets.get_values(MAIN_LEDGER_ID, _a1(LEDGER_TAB, "E1"), value_render_option=UNFORMATTED)
     circulated = e1[0][0] if e1 and e1[0] else ""
     return LedgerRows(contact, signatures, voting, circulated)
 

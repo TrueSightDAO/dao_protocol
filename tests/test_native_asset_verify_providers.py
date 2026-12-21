@@ -23,19 +23,19 @@ def resp(status: int = 200, headers: dict | None = None, text: str = "{}"):
 
 
 def test_off_chain_asset_value_reads_d1(monkeypatch):
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [[1234.567891]])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [[1234.567891]])
     assert pv.get_off_chain_asset_value() == 1234.56789
 
 
 def test_off_chain_asset_value_propagates_on_a_non_number(monkeypatch):
     """GAS does ``assets.toFixed(5)`` with no try/catch: a string throws."""
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [["oops"]])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [["oops"]])
     with pytest.raises(TypeError):
         pv.get_off_chain_asset_value()
 
 
 def test_off_chain_asset_value_propagates_on_an_empty_cell(monkeypatch):
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [[]])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [[]])
     with pytest.raises(TypeError):
         pv.get_off_chain_asset_value()
 
@@ -46,12 +46,12 @@ def test_off_chain_asset_value_propagates_on_an_empty_cell(monkeypatch):
 
 
 def test_off_chain_asset_value_coerces_the_formatted_string(monkeypatch):
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [["12395.20102"]])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [["12395.20102"]])
     assert pv.get_off_chain_asset_value() == 12395.20102
 
 
 def test_off_chain_asset_value_coerces_a_thousands_separated_string(monkeypatch):
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [["12,395.20102"]])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [["12,395.20102"]])
     assert pv.get_off_chain_asset_value() == 12395.20102
 
 
@@ -92,31 +92,31 @@ def test_provisions_finds_the_row_by_substring(monkeypatch):
         ["cash", 1, 1, 5],
         ["USD - provisions for voting rights cash out (2026)", 0, 0, 9876.543219],
     ]
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: rows)
     assert pv.get_usd_provisions_for_cash_out() == 9876.54322
 
 
 def test_provisions_coerces_a_formatted_string_value(monkeypatch):
     """Same API-formatted-text fix as off-chain assets: ``'9,876.543219'`` is a number."""
     rows = [["h"], [pv.PROVISIONS_LABEL, 0, 0, "9,876.543219"]]
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: rows)
     assert pv.get_usd_provisions_for_cash_out() == 9876.54322
 
 
 def test_provisions_parses_a_string_value(monkeypatch):
     rows = [["h"], ["", 0, 0, 0], [pv.PROVISIONS_LABEL, 0, 0, "12.5"]]
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: rows)
     assert pv.get_usd_provisions_for_cash_out() == 12.5
 
 
 def test_provisions_returns_zero_for_a_non_numeric_value(monkeypatch):
     rows = [["h"], [pv.PROVISIONS_LABEL, 0, 0, "n/a"]]
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: rows)
     assert pv.get_usd_provisions_for_cash_out() == 0.0
 
 
 def test_provisions_returns_zero_when_the_row_is_absent(monkeypatch):
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [["h"]])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [["h"]])
     assert pv.get_usd_provisions_for_cash_out() == 0.0
 
 
@@ -195,7 +195,7 @@ def test_sheet_resolved_url_hits_column_l_to_ab(monkeypatch):
     row = [""] * 28
     row[pv.SHIPMENT_URL_COL] = "https://docs.google.com/spreadsheets/d/AAA/edit"
     row[pv.SHIPMENT_RESOLVED_COL] = "https://docs.google.com/spreadsheets/d/AAA/edit"
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [row])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [row])
     assert pv._sheet_resolved_url("https://docs.google.com/spreadsheets/d/AAA/edit") == (
         "https://docs.google.com/spreadsheets/d/AAA/edit"
     )
@@ -207,7 +207,7 @@ def test_sheet_resolved_url_skips_a_row_without_a_resolution(monkeypatch):
     row[pv.SHIPMENT_RESOLVED_COL] = ""
     other = [""] * 28
     other[pv.SHIPMENT_URL_COL] = ""
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [row, other])
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: [row, other])
     assert pv._sheet_resolved_url("u1") == ""
 
 
@@ -353,7 +353,7 @@ def test_equity_holdings_sums_the_truesight_dao_usd_rows(monkeypatch):
         ["TrueSight DAO", "abc", "USD"],
         ["Other", 999, "USD"],
     ]
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: rows)
     url = "https://docs.google.com/spreadsheets/d/AAA/edit"
     assert pv.get_true_sight_dao_equity_holdings([url]) == [100.5]
 
@@ -384,7 +384,7 @@ def test_investment_holdings_in_agl_sums_the_per_ledger_balances(monkeypatch):
     monkeypatch.setattr(pv, "get_ledger_urls_from_wix", lambda: [url])
     monkeypatch.setattr(pv, "resolve_redirect", lambda u: u)
     rows = [["h"], ["TrueSight DAO", 1.000005, "USD"], ["TrueSight DAO", 2, "USD"]]
-    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, *_a, **_k: rows)
     assert pv.get_investment_holdings_in_agl() == 3.00001
 
 
@@ -499,7 +499,7 @@ def test_holdings_with_both_keys_unset_matches_gas_fallback(monkeypatch):
     monkeypatch.setattr(
         pv.sheets,
         "get_values",
-        lambda sid, rng, key_path=None: [[999.0]] if rng.endswith("!D1") else [[], ["x", 0, 0, 0]],
+        lambda sid, rng, *_a, **_k: [[999.0]] if rng.endswith("!D1") else [[], ["x", 0, 0, 0]],
     )
     h = pv.load_holdings()
     assert h.usdt_vault_usd == 0.0

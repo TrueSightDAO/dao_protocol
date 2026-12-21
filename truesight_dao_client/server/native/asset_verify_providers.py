@@ -48,7 +48,14 @@ import urllib.request
 from dataclasses import dataclass
 
 from ..sheets import base as sheets
-from .asset_verify import MAIN_LEDGER_ID, Holdings, _cell, _to_fixed5, _to_number
+from .asset_verify import (
+    MAIN_LEDGER_ID,
+    UNFORMATTED,
+    Holdings,
+    _cell,
+    _to_fixed5,
+    _to_number,
+)
 
 REQUIRED_ENV_VARS = ("QUICKNODE_API_KEY", "WIX_API_KEY")
 
@@ -158,7 +165,9 @@ def http_request(
 
 
 def get_off_chain_asset_value() -> float:
-    rows = sheets.get_values(MAIN_LEDGER_ID, _a1(ASSET_SHEET_TAB, "D1"))
+    rows = sheets.get_values(
+        MAIN_LEDGER_ID, _a1(ASSET_SHEET_TAB, "D1"), value_render_option=UNFORMATTED
+    )
     value = rows[0][0] if rows and rows[0] else None
     number = _to_number(value)
     if number is None:
@@ -171,7 +180,9 @@ def get_off_chain_asset_value() -> float:
 
 
 def get_usd_provisions_for_cash_out() -> float:
-    rows = sheets.get_values(MAIN_LEDGER_ID, _a1(ASSET_SHEET_TAB, "A:Z"))
+    rows = sheets.get_values(
+        MAIN_LEDGER_ID, _a1(ASSET_SHEET_TAB, "A:Z"), value_render_option=UNFORMATTED
+    )
     for row in rows[1:]:  # row 0 is the header
         label = _cell(row, PROVISIONS_LABEL_COL)
         label = str(label).strip() if label else ""
@@ -307,7 +318,9 @@ def get_true_sight_dao_equity_holdings(ledger_urls: list) -> list:
             continue
         spreadsheet_id = _spreadsheet_id(resolved)
         try:
-            rows = sheets.get_values(spreadsheet_id, _a1(BALANCE_TAB, "A:Z"))
+            rows = sheets.get_values(
+                spreadsheet_id, _a1(BALANCE_TAB, "A:Z"), value_render_option=UNFORMATTED
+            )
         except Exception:  # noqa: BLE001 - GAS skips the ledger
             continue
         for row in rows:

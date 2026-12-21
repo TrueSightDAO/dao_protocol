@@ -68,18 +68,29 @@ def coerce_row_numeric(row_values: list) -> list:
     return [coerce_numeric(v) for v in row_values]
 
 
-def get_values(spreadsheet_id: str, a1_range: str, key_path: str | None = None) -> list[list]:
-    resp = (
-        sheets_service(key_path)
-        .spreadsheets()
-        .values()
-        .get(spreadsheetId=spreadsheet_id, range=a1_range)
-        .execute()
-    )
+def get_values(
+    spreadsheet_id: str,
+    a1_range: str,
+    key_path: str | None = None,
+    value_render_option: str | None = None,
+) -> list[list]:
+    """Read an A1 range.
+
+    ``value_render_option`` is opt-in and defaults to None (= the Sheets API default,
+    FORMATTED_VALUE, i.e. the cell's *displayed* text). Pass ``"UNFORMATTED_VALUE"`` when the
+    caller is mirroring Apps Script ``Range.getValue()``, which returns the raw value: a cell
+    formatted to 2dp reads '1040396.36' formatted but 1040396.3553 unformatted.
+    """
+    request = {"spreadsheetId": spreadsheet_id, "range": a1_range}
+    if value_render_option is not None:
+        request["valueRenderOption"] = value_render_option
+    resp = sheets_service(key_path).spreadsheets().values().get(**request).execute()
     return resp.get("values", [])
 
 
-def batch_get(spreadsheet_id: str, ranges: list[str], key_path: str | None = None) -> list[list[list]]:
+def batch_get(
+    spreadsheet_id: str, ranges: list[str], key_path: str | None = None
+) -> list[list[list]]:
     resp = (
         sheets_service(key_path)
         .spreadsheets()
@@ -107,13 +118,19 @@ def update_cell(spreadsheet_id: str, a1_range: str, value, key_path: str | None 
         sheets_service(key_path)
         .spreadsheets()
         .values()
-        .update(spreadsheetId=spreadsheet_id, range=a1_range,
-                valueInputOption="USER_ENTERED", body={"values": [[value]]})
+        .update(
+            spreadsheetId=spreadsheet_id,
+            range=a1_range,
+            valueInputOption="USER_ENTERED",
+            body={"values": [[value]]},
+        )
         .execute()
     )
 
 
-def append_row(spreadsheet_id: str, a1_range: str, row_values: list, key_path: str | None = None) -> dict:
+def append_row(
+    spreadsheet_id: str, a1_range: str, row_values: list, key_path: str | None = None
+) -> dict:
     """Append one row (Sheets `values.append`, USER_ENTERED, INSERT_ROWS).
 
     Numeric strings are coerced to numbers first (`coerce_row_numeric`) so a quantity
@@ -134,7 +151,9 @@ def append_row(spreadsheet_id: str, a1_range: str, row_values: list, key_path: s
     )
 
 
-def append_row_raw(spreadsheet_id: str, a1_range: str, row_values: list, key_path: str | None = None) -> dict:
+def append_row_raw(
+    spreadsheet_id: str, a1_range: str, row_values: list, key_path: str | None = None
+) -> dict:
     """Append one row WITHOUT numeric coercion — for genuinely-textual ledgers only.
 
     Prefer `append_row`; use this only when a numeric-looking string must stay text.
@@ -154,7 +173,9 @@ def append_row_raw(spreadsheet_id: str, a1_range: str, row_values: list, key_pat
     )
 
 
-def find_row_by_col_a(spreadsheet_id: str, sheet_name: str, value: str, key_path: str | None = None) -> int | None:
+def find_row_by_col_a(
+    spreadsheet_id: str, sheet_name: str, value: str, key_path: str | None = None
+) -> int | None:
     """1-based row whose column A equals `value` (header is row 1), or None."""
     value = (value or "").strip()
     if not value:
