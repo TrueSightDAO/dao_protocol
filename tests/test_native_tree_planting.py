@@ -535,6 +535,154 @@ def test_reconcile_skips_an_unverified_contributor(fake):
     assert result == {"booked": False, "reason": "no verified contributor name"}
 
 
+# --- the CFR claim marker (the SECOND cron's own belts) -----------------------
+
+CFR_TEXT = PLANTING_TEXT.replace(
+    "--------", "- Submission Source: https://cfr.truesight.me/x\n--------"
+)
+
+
+def _cfr_meta(text=CFR_TEXT, update_id="Edgar_u_1"):
+    return IntakeMeta(text=text, update_id=update_id, message_id="Edgar_m_1")
+
+
+def test_cfr_claim_stub_is_a_no_op_without_the_cfr_sheet_id(fake):
+    """No id means there is nowhere to write, so the CFR cron simply keeps the
+    event -- we must not fail the request or write to the wrong sheet."""
+    tp.claim_cfr(_cfr_meta())
+    assert len(fake.cfr) == 1
+
+
+def test_cfr_claim_stub_is_a_no_op_for_a_non_cfr_origin(fake, monkeypatch):
+    """The SS11.5 attribution gate: a public SunMint planting must never be
+    copied into the private `cfr program` sheet."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim_cfr(_cfr_meta(text=PLANTING_TEXT))
+    assert len(fake.cfr) == 1
+
+
+def test_cfr_claim_stub_carries_that_crons_own_two_belts(fake, monkeypatch):
+    """The CFR cron never reads the SunMint tab -- it dedupes on B
+    (telegram_update_id) and K (request_transaction_id) of its OWN tab, so the
+    SunMint claim alone leaves the second target open."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim_cfr(_cfr_meta())
+    stub = fake.cfr[-1]
+    assert len(stub) == tp.CFR_TREE_WIDTH
+    assert stub[tp.CFR_COL_UPDATE_ID] == "Edgar_u_1"
+    assert stub[tp.CFR_COL_STATUS] == tp.CFR_CLAIMED_BY
+    assert stub[tp.CFR_COL_TX] == "e5f6txid"
+
+
+def test_a_cfr_claim_stub_never_makes_its_own_event_look_mirrored(fake, monkeypatch):
+    """Same self-DoS as the SunMint belts: the stub carries this txid on the tab
+    cfr_seen_tx reads, so without the exclusion the mirror would report
+    'already mirrored' and the CFR row would never land."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim_cfr(_cfr_meta())
+    assert tp.cfr_seen_tx("cfr-sheet", "e5f6txid") is False
+
+
+def test_mirror_completes_the_cfr_stub_in_place(fake, monkeypatch):
+    """Appending beside the stub would leave two rows sharing one txid on the
+    tab the CFR cron dedupes against."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim_cfr(_cfr_meta())
+    assert len(fake.cfr) == 2
+    assert tp.mirror_cfr(fake.chat[1], tp.parse(CFR_TEXT), "Edgar_u_1") is True
+    assert len(fake.cfr) == 2  # completed, not duplicated
+    assert fake.cfr[1][tp.CFR_COL_STATUS] == tp.CFR_STATUS_RECORDED
+    ranges = [d["range"] for _, data in fake.updates for d in data]
+    assert any(r.endswith("!A2:K2") for r in ranges)
+
+
+def test_cfr_stub_row_is_none_for_a_blank_update_id(fake, monkeypatch):
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim_cfr(_cfr_meta())
+    assert tp._cfr_stub_row("cfr-sheet", "") is None
+    assert tp._cfr_stub_row("cfr-sheet", "   ") is None
+
+
+def test_cfr_stub_row_only_matches_our_own_marker(fake, monkeypatch):
+    """A RECORDED row for the same update id is somebody else's work -- the
+    mirror must not overwrite it."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    fake.cfr.append(["", "some_other_update", "", "", "", "", "", "", "", "RECORDED", "tx-a"])
+    fake.cfr.append(["", "Edgar_u_1", "", "", "", "", "", "", "", "RECORDED", "tx-b"])
+    assert tp._cfr_stub_row("cfr-sheet", "Edgar_u_1") is None
+    tp.claim_cfr(_cfr_meta())
+    assert tp._cfr_stub_row("cfr-sheet", "Edgar_u_1") == 4
+
+
+def test_release_cfr_blanks_both_cfr_belts(fake, monkeypatch):
+    """Released, the CFR cron picks the event up again -- both of its belts must
+    be clear or it keeps skipping."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim_cfr(_cfr_meta())
+    tp.release_cfr("Edgar_u_1")
+    written = fake.cells(tp.CFR_TAB)
+    assert written["B2"] == ""
+    assert written["K2"] == ""
+    assert written["J2"] == tp.CFR_RELEASED_BY
+
+
+def test_release_cfr_is_a_no_op_without_a_sheet_id_or_a_stub(fake, monkeypatch):
+    tp.release_cfr("Edgar_u_1")  # no env -> nothing to release
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.release_cfr("nope")  # env set, no stub for that update id
+    assert fake.updates == []
+
+
+def test_a_claim_survives_a_failing_cfr_stub(fake, monkeypatch):
+    """The SunMint claim has already landed; an unclaimable CFR tab only means
+    that cron still owns the CFR row -- never fail the request over it."""
+
+    def boom(*a, **k):
+        raise RuntimeError("cfr down")
+
+    monkeypatch.setattr(tp, "claim_cfr", boom)
+    tp.claim(_cfr_meta(text=PLANTING_TEXT, update_id="Edgar_u_2"))
+    assert fake.sunmint[-1][tp.COL_STATUS] == tp.CLAIMED_BY
+
+
+def test_a_release_survives_a_failing_cfr_release(fake, monkeypatch):
+    tp.claim(_cfr_meta(text=PLANTING_TEXT, update_id="Edgar_u_2"))
+
+    def boom(*a, **k):
+        raise RuntimeError("cfr down")
+
+    monkeypatch.setattr(tp, "release_cfr", boom)
+    tp.release(_cfr_meta(text=PLANTING_TEXT, update_id="Edgar_u_2"))
+    assert fake.cells(tp.SUNMINT_TAB)["M2"] == tp.RELEASED_BY
+
+
+def test_handle_raises_when_the_chat_row_has_not_landed_yet(fake):
+    """GAS re-reads Telegram Chat Logs on every trigger, so a row that has not
+    landed is picked up on the next one. We have already claimed, so returning
+    would strand the event: the cron skips our stub forever. Raise instead, so
+    the runner releases the claim and GAS takes it."""
+    fake.chat = [CHAT_HEADERS]
+    with pytest.raises(RuntimeError, match="no Telegram Chat Logs row"):
+        tp.handle(_ctx())
+
+
+def test_a_failed_cfr_mirror_hands_the_cfr_target_back_to_its_cron(fake, monkeypatch):
+    """GAS would have written the CFR row and never will now -- our CFR stub
+    carries that tab's two belts. Release it rather than leave the target
+    claimed and unmirrored."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+
+    def boom(*a, **k):
+        raise RuntimeError("cfr down")
+
+    monkeypatch.setattr(tp, "mirror_cfr", boom)
+    monkeypatch.setattr(tp, "release_cfr", boom)
+    fake.chat[1][CHAT_CONTRIBUTION] = CFR_TEXT
+    plan = tp.handle(_ctx(text=CFR_TEXT))
+    assert len(fake.sunmint) == 2
+    assert len(plan.rows) == 1
+
+
 # --- the CFR mirror (the SECOND target) -----------------------------------------
 
 
