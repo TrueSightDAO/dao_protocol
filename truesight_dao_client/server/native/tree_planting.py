@@ -1108,6 +1108,13 @@ def handle(ctx: NativeContext) -> Plan:
                 f"{plan.reason} -- releasing the claim so the Apps Script cron retries it"
             )
         logger.info("tree_planting: nothing to write (%s)", plan.reason)
+        if ctx.intake is not None:
+            # Nothing was written (e.g. "message id already processed"), but the claim
+            # stub was -- carrying this event's txid. Left behind it is a second
+            # non-INVALID row for an already-recorded tree, which trips
+            # tplResolveSunmintRowIndex_'s ambiguity guard and locks the tree out of
+            # linking. Hand it back; the cron's own dedupe then skips it as today.
+            release(ctx.intake)
         return plan
 
     stub_row = _stub_row(plan.update_id) if ctx.intake else None

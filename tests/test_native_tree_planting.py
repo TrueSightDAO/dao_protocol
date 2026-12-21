@@ -1370,3 +1370,16 @@ def test_release_after_completion_does_not_hand_a_written_tree_back_to_the_cron(
     tp.release(META)
     assert fake.sunmint[-1] == before
     assert not any("SunMint" in str(u) for u in fake.updates)
+
+
+def test_nothing_to_write_releases_the_claim_stub(fake):
+    """A resubmission (message id already recorded) writes nothing, but its claim
+    stub carries the tree's txid. Left behind, it would make two non-INVALID rows
+    share that txid and lock the tree out of linking, so handle() releases it."""
+    tp.claim(IntakeMeta(text=PLANTING_TEXT, update_id="Edgar_u_1", message_id="Edgar_m_1"))
+    fake.sunmint.append(["Edgar_orig", "", "", "Edgar_m_1"])  # the original recording
+    plan = tp.handle(_ctx())
+    assert not plan.rows and "already processed" in plan.reason
+    written = fake.cells(tp.SUNMINT_TAB)
+    assert written["M2"] == tp.RELEASED_BY
+    assert written["D2"] == "" and written["V2"] == ""
