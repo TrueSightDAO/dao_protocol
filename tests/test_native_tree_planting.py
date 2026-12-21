@@ -478,16 +478,27 @@ def test_reconcile_books_under_the_cfr_program_account_when_unsigned(fake):
     assert fake.offchain[1][2] == tp.RECON_CFR_PROGRAM_ACCOUNT
 
 
-def test_payment_event_ref_goes_to_col_X_not_the_submission_source_col(fake):
-    """The Apps Script writes this into col U, whose live header is Submission
-    Source -- a column the CFR work owns. Appending past W cannot clobber it."""
+def test_writes_never_go_past_col_W_and_never_touch_the_submission_source_col(fake):
+    """No new sheet columns without Gary's OK.
+
+    The Apps Script also cites the settlement in the SunMint row's "Payment
+    Event Ref" cell -- col U, whose live header is "Submission Source", a column
+    the CFR work owns. That collision belongs to the payout flow, not here:
+    this port writes A..W only."""
     fake.offchain.append(["20261101", "bought", "Gary Teh", 2, tp.RECON_PURCHASED_LITERAL])
     fake.receipts.append(["Edgar_receipt", "", "", "", "", "2", "N"])
     tp.handle(_ctx())
     written = fake.cells(tp.SUNMINT_TAB)
-    assert any(k.startswith("X") for k in written), written
-    assert not any(k.startswith("U") for k in written), written
-    assert tp.COL_PAYMENT_EVENT_REF == 23 and tp.col_letter(23) == "X"
+    idx = {}
+    for key in written:
+        n = 0
+        for ch in key.rstrip("0123456789"):
+            n = n * 26 + (ord(ch) - 64)
+        idx[key] = n - 1
+    assert not [k for k, v in idx.items() if v > 22], written  # W is the last column
+    assert not [k for k, v in idx.items() if v == 20], written  # never col U
+    assert not hasattr(tp, "set_payment_event_ref")
+    assert not hasattr(tp, "COL_PAYMENT_EVENT_REF")
 
 
 def test_reconcile_skips_an_unverified_contributor(fake):
@@ -639,10 +650,19 @@ def test_contributor_resolved_by_public_signature(fake):
     assert tp.resolve_contributor(fake.contribs[1:], "unknown-sig") == tp.UNKNOWN
 
 
-def test_unknown_contributor_is_written_as_Unknown_not_blank(fake):
+def test_unresolved_contributor_leaves_the_name_cell_blank(fake):
+    """Parity with the live writer: an unmatched signature leaves col J blank.
+
+    The GAS literal wrote 'Unknown' there, but every row the live intake writer
+    produced carries '' and the 12-row replay set is blank. The settlement guard
+    still gets its sentinel, so an unverified contributor books nothing."""
     fake.contribs = [CONTRIB_HEADERS]
     tp.handle(_ctx())
-    assert fake.sunmint[1][tp.COL_CONTRIBUTOR_NAME] == tp.UNKNOWN
+    assert fake.sunmint[1][tp.COL_CONTRIBUTOR_NAME] == ""
+    assert tp.reconcile(tp.OPS_SHEET_ID, tp.UNKNOWN, 2, False) == {
+        "booked": False,
+        "reason": "no verified contributor name",
+    }
 
 
 # --- notification ---------------------------------------------------------------
@@ -960,16 +980,6 @@ def test_reconcile_leaves_the_ref_alone_when_there_is_no_sunmint_row(fake):
 def test_find_purchase_ref_returns_empty_when_no_receipt_points_at_the_row(fake):
     fake.receipts = [RECEIPTS_HEADERS, ["other", "b", "c", "d", "e", "999"]]
     assert tp.find_purchase_ref(1234) == ""
-
-
-def test_set_payment_event_ref_creates_a_missing_header(fake):
-    """Col X's header write only fires when it is blank -- that is the idempotency."""
-    fake.updates.clear()
-    fake.sunmint = [SUNMINT_HEADERS[:23]]  # no 'Payment Event Ref' header yet
-    tp.set_payment_event_ref(tp.OPS_SHEET_ID, 5, "REF-1")
-    written = [d["range"] for _, data in fake.updates for d in data]
-    assert any(r.endswith("X1") for r in written), written
-    assert any(r.endswith("X5") for r in written), written
 
 
 # --- plan reasons ---------------------------------------------------------------

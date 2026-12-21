@@ -114,10 +114,10 @@ COL_REQUEST_TX = 21  # V
 COL_SIGNATURE = 22  # W
 SUNMINT_WIDTH = 23
 
-# The Apps Script writes "Payment Event Ref" into col U -- which the live header
-# calls "Submission Source". That clobbers a column another flow owns, so the
-# port appends the ref in the first FREE column past W (X) instead.
-COL_PAYMENT_EVENT_REF = 23  # X
+# No new sheet columns without Gary's OK: this flow writes A..W and nothing
+# past W. The Apps Script's "Payment Event Ref" cell collides with col U, whose
+# live header is "Submission Source" and which the CFR work owns -- that
+# collision belongs to the payout flow to settle, so it is not written here.
 
 STATUS_NEW = "NEW"
 STATUS_INVALID = "INVALID"
@@ -547,11 +547,10 @@ def reconcile(
     for row_values in new_rows:
         sheets.append_row(spreadsheet_id, f"{_q(OFFCHAIN_TAB)}!A:G", row_values)
 
-    if sunmint_row:
-        # Apps Script: setPaymentEventRef_(sunMintRowNumber, ref || desc) -- the ref
-        # alone can be empty (no Asset Receipts match), and the description is the
-        # fallback cite. Only Path A writes this cell; Path B leaves it alone.
-        set_payment_event_ref(spreadsheet_id, sunmint_row, ref or desc)
+    # The Apps Script also cites this settlement in the SunMint row's "Payment
+    # Event Ref" cell -- col U, whose live header is "Submission Source" (owned
+    # by the CFR work). Not written here: the collision belongs to the payout
+    # flow, and this port adds no columns past W.
     return {"booked": True, "path": "A" if balance >= 1 else "B", "ref": ref}
 
 
@@ -571,20 +570,6 @@ def find_purchase_ref(offchain_row: int) -> str:
         if cell[5].strip() == target and cell[0].strip():
             return f"[ASSET RECEIPT EVENT] {cell[0].strip()}"
     return ""
-
-
-def set_payment_event_ref(spreadsheet_id: str, sunmint_row: int, ref: str) -> None:
-    """Write the Payment Event Ref into the first free column past W (X).
-
-    NOT col U: the Apps Script writes here and col U's live header is
-    ``Submission Source``, a field the CFR work owns. Appending a column cannot
-    clobber it.
-    """
-    a1 = col_letter(COL_PAYMENT_EVENT_REF)
-    headers = sheets.get_values(spreadsheet_id, f"{_q(SUNMINT_TAB)}!{a1}1:{a1}1") or [[""]]
-    if str(headers[0][0] if headers and headers[0] else "").strip() == "":
-        sheets.update_cell(spreadsheet_id, f"{_q(SUNMINT_TAB)}!{a1}1", "Payment Event Ref")
-    sheets.update_cell(spreadsheet_id, f"{_q(SUNMINT_TAB)}!{a1}{sunmint_row}", str(ref or ""))
 
 
 # --- the handler --------------------------------------------------------------
@@ -643,7 +628,9 @@ def build_row(
         _cell(chat, 11),  # G Status date -- copied from the source row, NOT stamped
         file_id,  # H File ID
         photo_url,  # I Photo URL
-        contributor_name,  # J Contributor Name
+        # J Contributor Name -- the live writer leaves this blank when the
+        # signature resolves to nobody; the GAS literal wrote 'Unknown' there.
+        "" if contributor_name == UNKNOWN else contributor_name,  # J
         parsed.latitude,  # K
         parsed.longitude,  # L
         parsed.status,  # M
@@ -960,7 +947,9 @@ def handle(ctx: NativeContext) -> Plan:
     for planned in plan.rows:
         sheets.append_row(OPS_SHEET_ID, f"{_q(SUNMINT_TAB)}!A:W", planned["values"])
         sunmint_row = _last_data_row(_rows(OPS_SHEET_ID, SUNMINT_TAB))
-        contributor_name = _cell(planned["values"], COL_CONTRIBUTOR_NAME)
+        # J is blank when unresolved, so fall back to the sentinel the
+        # settlement guard expects ("no verified contributor name").
+        contributor_name = _cell(planned["values"], COL_CONTRIBUTOR_NAME) or UNKNOWN
         if planned["reconcile"]:
             reconcile(
                 OPS_SHEET_ID,
