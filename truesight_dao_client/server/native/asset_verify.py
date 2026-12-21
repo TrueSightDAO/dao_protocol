@@ -146,15 +146,15 @@ def total_assets(holdings: Holdings) -> float:
 
 
 def default_holdings() -> Holdings:
-    """Port of the four GAS providers -- NOT yet ported (KAN-306 follow-up).
+    """The four GAS value providers for ``?full=true`` (KAN-306).
 
-    Needs ``getOffChainAssetValue()``, ``getUSDTBalanceInVault()`` (QuickNode Solana RPC),
-    ``getInvestmentHoldingsInAGL()`` (Wix) and ``getUsdProvisionsForCashOut()``.  Until
-    then ``?full=true`` raises rather than returning invented numbers.
+    Delegates to :mod:`asset_verify_providers`; imported lazily because the providers module
+    imports ``Holdings`` from here.  A provider that GAS lets throw (off-chain assets, USD
+    provisions) is allowed to throw here too -- never an invented number.
     """
-    raise NotImplementedError(
-        "assetVerify ?full=true still needs the four holdings providers ported"
-    )
+    from . import asset_verify_providers as providers
+
+    return providers.load_holdings()
 
 
 def respond_for_signature(

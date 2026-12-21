@@ -254,20 +254,26 @@ def test_blank_circulated_also_guards_the_division(ledger, circulated):
     assert out["voting_rights_circulated"] == circulated
 
 
-def test_full_without_holdings_raises_rather_than_inventing_numbers(ledger):
+def test_full_without_injected_holdings_uses_default_holdings(ledger, monkeypatch):
+    from truesight_dao_client.server.native import asset_verify_providers as providers
+
     ledger(
         contact=[contact_row("A", SIG)],
         signatures=[],
         voting=[voting_row("A", 1)],
         e1=10,
     )
-    with pytest.raises(NotImplementedError):
-        av.respond_for_signature(SIG, True)
+    monkeypatch.setattr(providers, "load_holdings", lambda: av.Holdings(1.0, 2.0, 3.0, 4.0))
+    out = av.respond_for_signature(SIG, True)
+    assert out["total_assets"] == 6.0
+    assert out["usd_provisions_for_cash_out"] == 4.0
 
 
-def test_default_holdings_is_still_unported():
-    with pytest.raises(NotImplementedError):
-        av.default_holdings()
+def test_default_holdings_delegates_to_the_four_providers(monkeypatch):
+    from truesight_dao_client.server.native import asset_verify_providers as providers
+
+    monkeypatch.setattr(providers, "load_holdings", lambda: av.Holdings(1, 2, 3, 4))
+    assert av.default_holdings() == av.Holdings(1, 2, 3, 4)
 
 
 def test_to_fixed5_is_half_up_not_bankers_rounding():
@@ -327,12 +333,16 @@ def test_route_missing_signature(ledger, client):
     assert response.json() == {"error": av.MISSING_SIGNATURE_ERROR}
 
 
-def test_route_full_true_is_blocked_until_holdings_are_ported(ledger, client):
+def test_route_full_true_returns_the_full_body(ledger, client, monkeypatch):
+    from truesight_dao_client.server.native import asset_verify_providers as providers
+
     ledger(
         contact=[contact_row("Gary Teh", SIG)],
         signatures=[],
         voting=[voting_row("Gary Teh", 7)],
-        e1=1,
+        e1=2,
     )
+    monkeypatch.setattr(providers, "load_holdings", lambda: av.Holdings(1.0, 1.0, 1.0, 0.5))
     response = client.get("/dao/asset-verify", params={"signature": SIG, "full": "true"})
-    assert response.status_code == 500
+    assert response.status_code == 200
+    assert response.json()["total_assets"] == 3.0
