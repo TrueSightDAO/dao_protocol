@@ -1,21 +1,36 @@
 #!/usr/bin/env python3
-"""[INVENTORY MOVEMENT] handled natively in Edgar (KAN-283) -- SLICE 1 of 2.
+"""[INVENTORY MOVEMENT] handled natively in Edgar (KAN-283).
 
-Python port of ``processTelegramChatLogs`` in tokenomics
-``google_app_scripts/1wONDeDw.../process_movement_telegram_logs.js``. That action has
-two phases; this module ports PHASE 1 only:
+Python port of both phases of ``processTelegramChatLogs`` in tokenomics
+``google_app_scripts/1wONDeDw.../process_movement_telegram_logs.js``:
 
-* phase 1 (ported here) -- ``processTelegramChatLogsToInventoryMovement``: scan
+* phase 1 -- ``processTelegramChatLogsToInventoryMovement``: scan
   ``Telegram Chat Logs``, skip rows already recorded, parse the event and append one
-  row per movement to the ``Inventory Movement`` tab;
-* phase 2 (NOT ported -- slice 2) -- ``processInventoryMovementToLedgers``: turn an
-  ``Inventory Movement`` row whose status is ``NEW`` into the offchain transactions /
-  offchain asset location legs and stamp it ``PROCESSED``.
+  row per movement to the ``Inventory Movement`` tab (:func:`handle` / :func:`claim`);
+* phase 2 -- ``processInventoryMovementToLedgers``: turn an ``Inventory Movement``
+  row into the offchain transactions / offchain asset location legs and stamp it
+  ``PROCESSED`` (:func:`settle_ledgers` / :func:`resolve_ledger`).
 
-**DO NOT ARM THIS FLOW YET.** ``replaces_actions`` is declared so dispatch stops the
-Apps Script *webhook*, but the ledger legs live in phase 2, so flipping
-``DAO_PROTOCOL_NATIVE_INVENTORY_MOVEMENT`` on before slice 2 merges would record
-movements that never reach a ledger. Two further differences are flagged in the PR.
+**Coexistence with the GAS cron.** While the window is open both sides can see the
+same ``Inventory Movement`` tab and GAS takes a ``LockService`` lock that serialises
+GAS against *itself* only, so nothing stops Edgar and the cron from booking the same
+legs. Three rules keep that from happening:
+
+1. **The completed row is written with a NON-``NEW`` status**
+   (:data:`STATUS_PROCESSING`), and phase 2's filter is ``col N == 'NEW'``
+   (``process_movement_telegram_logs.js`` L1343-1349), so the GAS sweep skips every
+   row Edgar owns. Writing ``NEW`` would hand Edgar's row straight back to the cron;
+2. **Edgar settles only the row it just wrote** (:func:`settle_ledgers` takes
+   ``only_row``; a real settle without it raises). Edgar is NOT a second phase-2
+   runner: rows the cron created stay the cron's until the cutover;
+3. **The legs are APPENDED, never written positionally** (:func:`_append_leg`). A
+   positional ``batch_update`` at ``A{first}`` is computed from a prior read, so any
+   writer that appends in between is silently overwritten; the row numbers stamped in
+   col O come from the ``updatedRange`` the append returns, so they are true by
+   construction.
+
+Arming the flow (``DAO_PROTOCOL_NATIVE_INVENTORY_MOVEMENT``) is a governor decision;
+this module is written to be safe alongside the cron, not to replace it on its own.
 
 The dedupe marker (the reason for the claim/release pair): phase 1 builds
 ``existingUpdateIds`` from **column A of ``Inventory Movement``** and skips a Telegram
@@ -55,6 +70,15 @@ INVENTORY_TAB = "Inventory Movement"
 
 MOVEMENT_ROW_WIDTH = 14  # A..N -- the exact newRow the Apps Script appends
 STATUS_NEW = "NEW"
+#: Edgar writes the completed row with a status the GAS phase-2 filter skips.
+#: processInventoryMovementToLedgers() sweeps every row whose col N is exactly
+#: ``NEW`` (process_movement_telegram_logs.js L1343-1349) under a LockService lock
+#: that serialises GAS against itself only -- not against Edgar. Writing NEW here
+#: would open a window in which BOTH sides book the same legs.
+STATUS_PROCESSING = "PROCESSING (Edgar native)"
+STATUS_PROCESSED = "PROCESSED"
+#: Statuses phase 2 considers unsettled.
+PENDING_STATUSES = (STATUS_NEW, STATUS_PROCESSING)
 
 # Telegram Chat Logs column indexes the script copies, 0-based.
 CHAT_UPDATE_ID = 0  # A
@@ -292,7 +316,7 @@ def build_movement_row(chat_row: list, report: InventoryReport, ledger: LedgerRe
         report.quantity,  # K Amount
         ledger.ledger_name,  # L ledger name
         ledger.ledger_url,  # M ledger url
-        STATUS_NEW,  # N Status
+        STATUS_PROCESSING,  # N Status -- NOT NEW: see STATUS_PROCESSING
     ]
 
 
@@ -367,7 +391,7 @@ def handle(ctx: NativeContext) -> Plan:
         ],
     )
     logger.info("inventory_movement: recorded %s", plan.update_id)
-    plan.ledgers = settle_ledgers(datetime.now(timezone.utc))
+    plan.ledgers = settle_ledgers(datetime.now(timezone.utc), only_row=movement_row_number)
     return plan
 
 
@@ -471,7 +495,7 @@ def _refuse(row: int, update_id: str, message: str) -> LedgerRow:
 
 
 def _settle_row(row_number: int, row: list, now: datetime) -> LedgerRow:
-    """Decide the double-entry legs for one ``NEW`` row. Pure -- writes are _apply_ledger's."""
+    """Decide the double-entry legs for one pending row. Pure -- writes are _apply_ledger's."""
     update_id = str(_cell(row, MOV_UPDATE_ID)).strip()
     amount = _parse_float(str(_cell(row, MOV_AMOUNT)).strip())
     recipient = str(_cell(row, MOV_RECIPIENT)).strip()
@@ -490,8 +514,6 @@ def _settle_row(row_number: int, row: list, now: datetime) -> LedgerRow:
     if not spreadsheet_id:
         return _refuse(row_number, update_id, "Invalid ledger URL")
 
-    target_rows = sheets.get_values(spreadsheet_id, f"{_q(sheet_name)}!A1:A") or []
-    first = len(target_rows) + 1
     marker = "" if ledger_name == OFFCHAIN_LEDGER else ASSET_MARKER
     contribution = _cell(row, MOV_CONTRIBUTION)
     status_date = _cell(row, MOV_STATUS_DATE)
@@ -499,31 +521,86 @@ def _settle_row(row_number: int, row: list, now: datetime) -> LedgerRow:
         [status_date, contribution, _cell(row, MOV_SENDER), -amount, currency, marker],
         [status_date, contribution, recipient, amount, currency, marker],
     ]
-    written = f"{first},{first + 1}"
+    # No col O here: the row numbers are only known once the legs are APPENDED.
     return LedgerRow(
         row=row_number,
         update_id=update_id,
         outcome="recorded",
         spreadsheet_id=spreadsheet_id,
         sheet_name=sheet_name,
-        first=first,
         rows=double_entry,
-        cells={f"N{row_number}": "PROCESSED", f"O{row_number}": written},
     )
 
 
+_UPDATED_RANGE_RE = re.compile(r"![A-Z]+(\d+)")
+
+
+def _row_number_of(updated_range: str) -> int:
+    """First 1-based row of an ``append`` ``updatedRange`` (``'Tab'!A42:F42`` -> 42)."""
+    match = _UPDATED_RANGE_RE.search(updated_range or "")
+    return int(match.group(1)) if match else 0
+
+
+def _append_leg(plan: LedgerRow, leg: list) -> int:
+    """APPEND one leg row. Never a positional write.
+
+    A positional ``batch_update`` at ``A{first}`` is computed from a prior read, so
+    anything else appending to that ledger tab in between (the GAS cron, another
+    ledger writer) gets silently overwritten -- a known failure mode on these sheets.
+    ``values.append`` with INSERT_ROWS is atomic and the returned ``updatedRange``
+    tells us where the row actually landed.
+    """
+    result = sheets.append_row_raw(plan.spreadsheet_id, f"{_q(plan.sheet_name)}!A:F", leg)
+    logger.info(
+        "inventory_movement: appended leg into %s -> %s",
+        plan.sheet_name,
+        (result or {}).get("updatedRange", ""),
+    )
+    return _row_number_of((result or {}).get("updatedRange", ""))
+
+
 def _apply_ledger(plan: LedgerRow) -> None:
-    """Write the legs to the target ledger, then stamp N/O on the Inventory Movement row."""
+    """Append the legs to the target ledger, then stamp N/O on the Inventory Movement row.
+
+    Failure after the Inventory Movement row is written:
+
+    * NO leg landed -> put the row back to ``NEW`` so the GAS phase 2 retries it;
+    * a leg landed but the pair is incomplete -> ``ERROR: ...`` and log for manual
+      repair (a retry would double-book the leg that did land).
+    """
     if plan.rows:
-        sheets.batch_update(
-            plan.spreadsheet_id,
-            [
-                {
-                    "range": f"{_q(plan.sheet_name)}!A{plan.first}:F{plan.first + 1}",
-                    "values": plan.rows,
-                }
-            ],
-        )
+        landed: list[int] = []
+        failure = ""
+        for leg in plan.rows:
+            try:
+                landed.append(_append_leg(plan, leg))
+            except Exception as exc:  # noqa: BLE001 -- any append failure is a ledger failure
+                failure = f"{type(exc).__name__}: {exc}"
+                break
+        if failure:
+            plan.outcome = f"error: {failure}"
+            if landed:
+                plan.cells = {f"N{plan.row}": f"ERROR: {failure}"}
+                logger.error(
+                    "inventory_movement: %s HALF-BOOKED into %s (legs at rows %s) -- "
+                    "manual repair needed",
+                    plan.update_id,
+                    plan.sheet_name,
+                    landed,
+                )
+            else:
+                plan.cells = {f"N{plan.row}": STATUS_NEW}
+                logger.warning(
+                    "inventory_movement: %s not booked (%s) -- row reset to NEW for the GAS retry",
+                    plan.update_id,
+                    failure,
+                )
+        else:
+            plan.first = landed[0]
+            plan.cells = {
+                f"N{plan.row}": STATUS_PROCESSED,
+                f"O{plan.row}": f"{landed[0]},{landed[-1]}",
+            }
     if plan.cells:
         sheets.batch_update(
             OPS_SHEET_ID,
@@ -541,12 +618,29 @@ def _apply_ledger(plan: LedgerRow) -> None:
         )
 
 
-def settle_ledgers(now: datetime, dry_run: bool = False) -> list[LedgerRow]:
-    """Port of ``processInventoryMovementToLedgers`` -- sweep every ``NEW`` row."""
+def settle_ledgers(
+    now: datetime, dry_run: bool = False, only_row: int | None = None
+) -> list[LedgerRow]:
+    """Port of ``processInventoryMovementToLedgers``, scoped to Edgar's OWN row.
+
+    A real settle MUST name the row :func:`handle` just wrote. Sweeping every
+    ``NEW`` row would make Edgar a second, unsynchronised phase-2 runner over rows
+    the GAS cron created -- the two sweeps would race. Rows GAS created stay GAS's
+    for the duration of the 7-day window; ``only_row=None`` is allowed for a
+    ``dry_run`` (a read-only content comparison) only.
+    """
+    if not dry_run and only_row is None:
+        raise ValueError(
+            "settle_ledgers: only_row is required for a real settle -- Edgar books "
+            "the row it claimed, never a row the GAS cron created (pass dry_run=True "
+            "to decide every pending row without writing)"
+        )
     rows = sheets.get_values(OPS_SHEET_ID, f"{_q(INVENTORY_TAB)}!A1:O") or []
     settled: list[LedgerRow] = []
     for offset, row in enumerate(rows):
-        if str(_cell(row, MOV_STATUS)).strip() != STATUS_NEW:
+        if only_row is not None and offset + 1 != only_row:
+            continue
+        if str(_cell(row, MOV_STATUS)).strip() not in PENDING_STATUSES:
             continue
         plan = _settle_row(offset + 1, row, now)
         if not dry_run:
