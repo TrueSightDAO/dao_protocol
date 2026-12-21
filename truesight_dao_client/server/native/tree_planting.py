@@ -76,6 +76,9 @@ CFR_TAB = "tree planting"
 # planting into the private, governor-only ``cfr program`` spreadsheet. It is
 # ADDITIVE: never a replacement for the SunMint tab above.
 CFR_SPREADSHEET_ENV = "DAO_PROTOCOL_CFR_PROGRAM_SPREADSHEET_ID"
+# The private CFR sheet is shared with the agroverse-ledger-manager service account,
+# not Edgar's default one, so every CFR read and write uses this key when it is set.
+CFR_SA_JSON_ENV = "DAO_PROTOCOL_CFR_PROGRAM_SA_JSON"
 CFR_STATUS_RECORDED = "RECORDED"
 CFR_TREE_WIDTH = 11
 
@@ -260,6 +263,11 @@ def cfr_program_spreadsheet_id() -> str:
     return os.environ.get(CFR_SPREADSHEET_ENV, "").strip()
 
 
+def cfr_key_path() -> str | None:
+    """Service-account key for the CFR sheet; None falls back to Edgar's default key."""
+    return os.environ.get(CFR_SA_JSON_ENV, "").strip() or None
+
+
 def pk_hash(public_signature: str) -> str:
     """``pk-`` + first 12 chars of base64url(sha256(base64-decoded pubkey)).
 
@@ -341,7 +349,7 @@ def cfr_seen_tx(spreadsheet_id: str, request_tx_id: str) -> bool:
     tx = str(request_tx_id or "").strip()
     if not tx:
         return False
-    rows = _rows(spreadsheet_id, CFR_TAB)
+    rows = _rows(spreadsheet_id, CFR_TAB, key_path=cfr_key_path())
     headers = rows[0] if rows else []
     idx = _header_index(headers, "request_transaction_id")
     if idx < 0:
@@ -381,9 +389,10 @@ def mirror_cfr(chat: list, parsed: "TreePlanting", update_id: str) -> bool:
         sheets.batch_update(
             spreadsheet_id,
             [{"range": f"{_q(CFR_TAB)}!A{stub_row}:K{stub_row}", "values": [row]}],
+            key_path=cfr_key_path(),
         )
         return True
-    sheets.append_row(spreadsheet_id, f"{_q(CFR_TAB)}!A:K", row)
+    sheets.append_row(spreadsheet_id, f"{_q(CFR_TAB)}!A:K", row, key_path=cfr_key_path())
     return True
 
 
@@ -411,8 +420,8 @@ def _header_index(headers: list, label: str) -> int:
     return -1
 
 
-def _rows(spreadsheet_id: str, tab: str) -> list[list]:
-    return sheets.get_values(spreadsheet_id, f"{_q(tab)}!A:AZ") or []
+def _rows(spreadsheet_id: str, tab: str, key_path: str | None = None) -> list[list]:
+    return sheets.get_values(spreadsheet_id, f"{_q(tab)}!A:AZ", key_path=key_path) or []
 
 
 def _is_claim_stub(row: list) -> bool:
@@ -494,7 +503,7 @@ def _cfr_stub_row(spreadsheet_id: str, update_id: str) -> int | None:
     """1-based CFR row that is OUR claim stub for ``update_id``, or None."""
     if not str(update_id or "").strip():
         return None
-    rows = _rows(spreadsheet_id, CFR_TAB)
+    rows = _rows(spreadsheet_id, CFR_TAB, key_path=cfr_key_path())
     for offset, row in enumerate(rows[1:]):
         if str(_cell(row, CFR_COL_UPDATE_ID)).strip() != str(update_id).strip():
             continue
@@ -522,7 +531,7 @@ def claim_cfr(meta: IntakeMeta) -> None:
     row[CFR_COL_UPDATE_ID] = meta.update_id
     row[CFR_COL_STATUS] = CFR_CLAIMED_BY
     row[CFR_COL_TX] = cfr_clean(parsed.request_tx_id)
-    sheets.append_row(spreadsheet_id, f"{_q(CFR_TAB)}!A:K", row)
+    sheets.append_row(spreadsheet_id, f"{_q(CFR_TAB)}!A:K", row, key_path=cfr_key_path())
 
 
 def release_cfr(update_id: str) -> None:
@@ -540,6 +549,7 @@ def release_cfr(update_id: str) -> None:
             {"range": f"{_q(CFR_TAB)}!K{row}", "values": [[""]]},
             {"range": f"{_q(CFR_TAB)}!J{row}", "values": [[CFR_RELEASED_BY]]},
         ],
+        key_path=cfr_key_path(),
     )
 
 
