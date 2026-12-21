@@ -252,9 +252,9 @@ def test_on_mode_completes_the_claim_row_with_the_exact_new_row(fake):
         3.0,
         im.OFFCHAIN_NAME,
         im.OFFCHAIN_URL,
-        "NEW",
+        im.STATUS_PROCESSING,
     ]
-    assert plan.cells["A2"] == UPDATE_ID and plan.cells["N2"] == "NEW"
+    assert plan.cells["A2"] == UPDATE_ID and plan.cells["N2"] == im.STATUS_PROCESSING
     assert plan.cells["K2"] == 3.0
 
 
@@ -388,6 +388,7 @@ class FakeBook:
     def __init__(self, sheets):
         self.books = {k: [list(r) for r in v] for k, v in sheets.items()}
         self.updates: list = []
+        self.appends: list = []
 
     quoted_prefix = staticmethod(lambda tab: f"'{tab}'")
 
@@ -406,10 +407,15 @@ class FakeBook:
         return rows
 
     def append_row_raw(self, sid, rng, row):
-        """The claim append -- not a stamp, so it is not recorded in ``updates``."""
+        """Append and return the real ``updatedRange`` -- col O depends on it.
+
+        Not a stamp, so it is deliberately absent from ``updates``.
+        """
         tab, _ = self._split(rng)
-        self.books.setdefault((sid, tab), []).append(list(row))
-        return {}
+        rows = self.books.setdefault((sid, tab), [])
+        rows.append(list(row))
+        self.appends.append((sid, tab, list(row)))
+        return {"updatedRange": f"'{tab}'!A{len(rows)}:{chr(65 + len(row) - 1)}{len(rows)}"}
 
     def batch_update(self, sid, data):
         self.updates.append((sid, data))
@@ -482,13 +488,19 @@ def p2(monkeypatch):
     return build
 
 
-NOW = None  # set lazily to keep the import list short
-
-
-def settle(dry_run=False):
+def NOW_TIME():
     from datetime import datetime, timezone
 
-    return im.settle_ledgers(datetime(2026, 12, 21, tzinfo=timezone.utc), dry_run=dry_run)
+    return datetime(2026, 12, 21, tzinfo=timezone.utc)
+
+
+def settle(dry_run=False, only_row=2):
+    """Edgar settles its OWN row. ``only_row`` is the row ``handle()`` just wrote."""
+    from datetime import datetime, timezone
+
+    return im.settle_ledgers(
+        datetime(2026, 12, 21, tzinfo=timezone.utc), dry_run=dry_run, only_row=only_row
+    )
 
 
 def test_spreadsheet_id_is_extracted_from_a_ledger_url():
@@ -571,7 +583,9 @@ def test_agl_movement_books_into_the_transactions_tab_with_the_assets_marker(p2)
         ],
     ]
     assert book.stamps() == {"N2": "PROCESSED", "O2": "2,3"}
-    assert book.updates[0][0] == AGL6_ID
+    # The legs are APPENDED -- no positional batch_update ever targets the ledger.
+    assert [sid for sid, _, _ in book.appends] == [AGL6_ID, AGL6_ID]
+    assert {sid for sid, _ in book.updates} == {im.OPS_SHEET_ID}
 
 
 def test_an_agl_movement_naming_a_short_url_is_routed_via_the_listing(p2):
@@ -618,7 +632,7 @@ def test_an_incomplete_row_is_skipped_and_nothing_is_written(p2, override):
     assert book.updates == []
 
 
-def test_only_new_rows_are_swept(p2):
+def test_only_a_pending_status_is_booked(p2):
     book = p2(
         inventory_rows=[
             movement_row(update_id="1", status="PROCESSED"),
@@ -626,9 +640,39 @@ def test_only_new_rows_are_swept(p2):
             movement_row(update_id="3", status="ERROR: Processing failed"),
         ]
     )
-    plans = settle()
+    assert settle(only_row=2) == []  # already PROCESSED
+    assert settle(only_row=4) == []  # ERROR
+    assert book.updates == []
+    plans = settle(only_row=3)
     assert [p.update_id for p in plans] == ["2"]
     assert book.stamps() == {"N3": "PROCESSED", "O3": "2,3"}
+
+
+def test_edgar_settles_only_the_row_it_named(p2):
+    """A pending row Edgar did NOT write must be left for the GAS cron."""
+    book = p2(
+        inventory_rows=[
+            movement_row(update_id="999", status="NEW"),  # created by the GAS cron
+            movement_row(update_id="888", status="NEW"),  # the row Edgar wrote
+        ]
+    )
+    plans = settle(only_row=3)
+    assert [p.update_id for p in plans] == ["888"]
+    assert book.stamps() == {"N3": "PROCESSED", "O3": "2,3"}
+    assert [r[13] for r in book.tab(im.OPS_SHEET_ID, im.INVENTORY_TAB)[1:]] == [
+        "NEW",
+        "PROCESSED",
+    ]
+
+
+def test_a_real_settle_without_only_row_is_refused(p2):
+    """Edgar must never become a second, unsynchronised phase-2 runner."""
+    book = p2(inventory_rows=[movement_row()])
+    with pytest.raises(ValueError, match="only_row is required"):
+        settle(only_row=None)
+    assert book.updates == [] and book.appends == []
+    # A read-only dry-run of every pending row stays available.
+    assert im.settle_ledgers(NOW_TIME(), dry_run=True)
 
 
 def test_a_dry_run_decides_every_row_but_writes_nothing(p2):
@@ -770,7 +814,7 @@ def test_a_claim_stub_row_is_invisible_to_the_phase_2_cron(p2):
     stub = book.tab(im.OPS_SHEET_ID, im.INVENTORY_TAB)[1]
     assert stub[0] == int(UPDATE_ID) and stub[13] == ""
     book.updates.clear()
-    assert settle() == []
+    assert settle(only_row=2) == []
     assert book.updates == []
 
 
@@ -780,7 +824,8 @@ def test_a_claim_stub_is_swept_once_the_real_row_lands(p2):
     im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
     rows = book.tab(im.OPS_SHEET_ID, im.INVENTORY_TAB)
     rows.append(movement_row(update_id=UPDATE_ID))
-    plans = settle()
+    assert settle(only_row=2) == []  # the stub row is still a skip
+    plans = settle(only_row=3)
     assert [p.row for p in plans] == [3]
     assert book.stamps() == {"N3": "PROCESSED", "O3": "2,3"}
 
@@ -810,3 +855,48 @@ def test_col_j_is_untouched_when_the_currency_carries_no_prefix():
     )
     assert report.original_currency == "Cacao - AGL8"
     assert report.ledger_prefix is None
+
+
+# --- _apply_ledger failure paths: no double-booking on a partial write --------
+
+
+def _boom_on(book, nth):
+    """Make the nth ledger append raise, the way a Sheets 503 would."""
+    real = book.append_row_raw
+    calls = {"n": 0}
+
+    def wrapper(sid, rng, row):
+        calls["n"] += 1
+        if calls["n"] == nth:
+            raise RuntimeError("Sheets API 503")
+        return real(sid, rng, row)
+
+    book.append_row_raw = wrapper
+    return calls
+
+
+def test_a_failed_first_leg_resets_the_row_to_new_for_the_gas_retry(p2, caplog):
+    """Nothing landed, so the row goes back to NEW -- the GAS cron can retry it."""
+    book = p2(inventory_rows=[movement_row()])
+    _boom_on(book, 1)
+    plans = settle()
+    assert plans[0].outcome == "error: RuntimeError: Sheets API 503"
+    assert book.stamps() == {"N2": "NEW"}
+    offchain = book.tab(im.MAIN_LEDGER_ID, im.OFFCHAIN_SHEET_NAME)
+    assert len(offchain) == 1  # the header only -- no leg landed
+    assert "row reset to NEW for the GAS retry" in caplog.text
+
+
+def test_a_failed_second_leg_is_stamped_error_and_never_retried(p2, caplog):
+    """One leg landed: resetting to NEW would double-book it on the next sweep."""
+    book = p2(inventory_rows=[movement_row()])
+    _boom_on(book, 2)
+    plans = settle()
+    assert plans[0].outcome == "error: RuntimeError: Sheets API 503"
+    assert book.stamps() == {"N2": "ERROR: RuntimeError: Sheets API 503"}
+    # The one leg that did land is left alone, and flagged for manual repair.
+    offchain = book.tab(im.MAIN_LEDGER_ID, im.OFFCHAIN_SHEET_NAME)
+    assert len(offchain) == 2  # the header + exactly one leg
+    assert "HALF-BOOKED" in caplog.text
+    # A re-sweep of the row is a no-op: ERROR is not a pending status.
+    assert settle() == []
