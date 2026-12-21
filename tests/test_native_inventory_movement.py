@@ -94,6 +94,11 @@ class FakeSheets:
             return self.shipment
         assert sid == im.OPS_SHEET_ID, sid
         if "Inventory Movement" in rng:
+            if rng.endswith("!A1:N"):
+                return [list(row) for row in self.inventory]
+            if ":N" in rng:
+                n = int(rng.split("!A")[1].split(":")[0])
+                return [list(self.inventory[n - 1])] if 0 < n <= len(self.inventory) else [[]]
             return [[row[0] if row else ""] for row in self.inventory]
         if "Telegram Chat Logs" in rng and "!O" in rng:
             n = int(rng.split("!O")[1])
@@ -989,3 +994,50 @@ def test_handle_records_when_the_destination_is_no_file_attached(fake):
     fake.updates.clear()
     plan = im.handle(ctx(text=message))
     assert plan.outcome == "recorded" and plan.cells["I2"] == "Gary Teh"
+
+
+def _booked_row(update_id=UPDATE_ID, status="PROCESSED"):
+    """A movement row someone already completed (col A = update id, col N set)."""
+    row = [""] * im.MOVEMENT_ROW_WIDTH
+    row[0] = update_id
+    row[im.MOV_STATUS] = status
+    return row
+
+
+def test_row_status_reads_col_n_and_tolerates_a_short_row():
+    assert im._row_status([]) == ""
+    assert im._row_status([""] * 10) == ""
+    assert im._row_status(["0"] * 13 + ["PROCESSED"]) == "PROCESSED"
+    assert im._row_status(["0"] * 13 + ["  NEW  "]) == "NEW"
+
+
+def test_release_refuses_to_unmark_a_row_handle_already_completed(fake, caplog):
+    """Item 8: the legs are already booked -- blanking A:N would let the cron
+    process the same update id again and book them a second time."""
+    fake.inventory.append(_booked_row())
+    with caplog.at_level(logging.WARNING):
+        im.release(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    assert fake.updates == []
+    assert fake.inventory[1][im.MOV_STATUS] == "PROCESSED"
+    assert "already completed" in caplog.text
+
+
+def test_a_completed_row_for_the_same_update_id_is_a_duplicate_and_releases_its_stub(fake):
+    """The cron (or an earlier native run) booked it first: nothing to write."""
+    fake.inventory.append(_booked_row())
+    fake.inventory.append([])  # a malformed row must not break the scan
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    plan = im.handle(ctx())
+    assert plan.outcome == "duplicate: already booked at row 2"
+    assert len(fake.appends) == 1  # no second movement row was appended
+    assert fake.inventory[3][0] == ""  # our own stub was released
+    assert fake.inventory[3][im.MOV_STATUS] == ""
+    assert fake.inventory[1][im.MOV_STATUS] == "PROCESSED"  # the booked row untouched
+
+
+def test_the_duplicate_path_releases_nothing_in_dry_run(fake):
+    fake.inventory.append(_booked_row())
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    plan = im.handle(ctx(dry_run=True))
+    assert plan.outcome == "duplicate: already booked at row 2"
+    assert fake.updates == []  # a shadow run must not mutate the claim

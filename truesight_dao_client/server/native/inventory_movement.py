@@ -388,11 +388,60 @@ def claim(meta: IntakeMeta) -> None:
     sheets.append_row_raw(OPS_SHEET_ID, f"{_q(INVENTORY_TAB)}!A:N", row)
 
 
+def _movement_row_values(row_number: int) -> list:
+    """A..N values of one ``Inventory Movement`` row ([] when the read is empty)."""
+    values = sheets.get_values(OPS_SHEET_ID, f"{_q(INVENTORY_TAB)}!A{row_number}:N{row_number}")
+    return list(values[0]) if values else []
+
+
+def _row_status(values: list) -> str:
+    """Col N of a movement row, stripped -- '' when the cell is blank.
+
+    ``MOV_STATUS`` is defined with the rest of the Inventory Movement column map
+    (below); module-level names resolve at call time, so this reads it fine.
+    """
+    if len(values) <= MOV_STATUS:
+        return ""
+    return str(values[MOV_STATUS] or "").strip()
+
+
+def _completed_movement_row(update_id: str) -> int | None:
+    """1-based row already BOOKED for this update id (col A match, col N non-blank)."""
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(INVENTORY_TAB)}!A1:N") or []
+    for offset in range(len(rows) - 1, -1, -1):
+        row = rows[offset]
+        if not row or str(row[0]).strip() != str(update_id).strip():
+            continue
+        if _row_status(list(row)):
+            return offset + 1
+    return None
+
+
 def release(meta: IntakeMeta) -> None:
-    """Blank the claim row so the Apps Script cron processes this submission."""
+    """Blank the claim stub so the Apps Script cron processes this submission.
+
+    NEVER un-marks a row ``handle()`` already completed. ``claim()`` writes ONLY
+    col A, so a blank col N is the fingerprint of our own stub; a non-blank col N
+    means someone completed the row (STATUS_PROCESSING / STATUS_PROCESSED written
+    here, or NEW / PROCESSED written by the cron). Blanking A:N there would erase
+    a booked movement -- the legs are already in the ledger, and with the col A
+    marker gone the cron would process the same update id again and book them a
+    second time. The release-side half of KAN-280 / #239; #236 makes the same
+    point for tree planting.
+    """
     row = _movement_row_for(meta.update_id)
     if row is None:
         logger.warning("inventory_movement: no claim row to release for %s", meta.update_id)
+        return
+    status = _row_status(_movement_row_values(row))
+    if status:
+        logger.warning(
+            "inventory_movement: NOT releasing row %s for %s -- already completed "
+            "(col N = %r); blanking it would let the cron book the legs twice",
+            row,
+            meta.update_id,
+            status,
+        )
         return
     sheets.batch_update(
         OPS_SHEET_ID,
@@ -426,6 +475,29 @@ def handle(ctx: NativeContext) -> Plan:
     movement_row_number = _movement_row_for(ctx.intake.update_id)
     if movement_row_number is None:
         raise InventoryMovementSkip("claim row vanished")
+    booked_row_number = _completed_movement_row(ctx.intake.update_id)
+    if booked_row_number is not None:
+        # NOTHING TO WRITE: another row already carries this update id AND a
+        # status, so the movement is booked -- the cron got there first, or an
+        # earlier native run did. Writing now would leave two movement rows for
+        # one event and settle the same legs twice. Release OUR stub so it does
+        # not sit in the tab as a second, blank-stub copy of the update id; the
+        # completed row still holds col A, so the cron's own existingUpdateIds
+        # dedupe (process_movement_telegram_logs.js L1016/L1048) keeps skipping
+        # it. This is #239's release-on-DUPLICATE, done inside the handler
+        # because the duplicate is keyed on the intake update id -- which
+        # seen(text) cannot see.
+        plan.movement_row = movement_row_number
+        plan.outcome = f"duplicate: already booked at row {booked_row_number}"
+        if not ctx.dry_run:
+            release(ctx.intake)
+        logger.info(
+            "inventory_movement: %s already booked at row %s -- released stub row %s",
+            ctx.intake.update_id,
+            booked_row_number,
+            movement_row_number,
+        )
+        return plan
     file_ids = _file_ids_for_chat_row(chat_row_number)
     if attachment_upload_pending(file_ids, report):
         raise InventoryMovementSkip(
