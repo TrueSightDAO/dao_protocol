@@ -39,8 +39,11 @@ def test_append_row_coerces_before_sending(monkeypatch):
             sent.update(kw)
             return self
 
+        def get(self, **kw):
+            return self
+
         def execute(self):
-            return {}
+            return {"values": []} if "body" not in sent else {}
 
     class _Sheets:
         def values(self):
