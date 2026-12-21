@@ -11,6 +11,10 @@ from __future__ import annotations
 from .base import REGISTRY, FlowSpec, NativeContext, flows_for_tags, register
 from .runner import RunResult, resolve_mode, run_for_event
 
+# Ported flows register themselves on import. Each defaults to mode ``off`` until
+# DAO_PROTOCOL_NATIVE_<FLOW> (or DAO_PROTOCOL_NATIVE_MODES) arms it on the box.
+from . import qr_code_update  # noqa: E402,F401  KAN-282
+
 __all__ = [
     "REGISTRY",
     "FlowSpec",
