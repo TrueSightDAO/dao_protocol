@@ -44,8 +44,22 @@ SUNMINT_HEADERS = [
 OFFCHAIN_HEADERS = ["Date", "Description", "DAO Member Name", "Amount", "Inventory Type"]
 RECEIPTS_HEADERS = ["h"] * 8
 CONTRIB_HEADERS = ["Name", "b", "c", "d", "Digital Signature"]
-CFR_HEADERS = ["h"] * 10 + ["request_transaction_id"]  # col K
-TRACK_HEADERS = ["h"] * 11
+# The CFR tree tab as the Sheets API returns it: the two dedupe readers
+# (cfrSubSeenUpdateIds_ / cfrSubSeenRequestTxKeys_) locate their cells BY HEADER
+# LABEL, so the fake must carry the real labels or the lookup silently misses.
+CFR_HEADERS = [
+    "timestamp",
+    "telegram_update_id",
+    "pk_hash",
+    "canonical_tree_id",
+    "species",
+    "latitude",
+    "longitude",
+    "photo_url",
+    "submission_source",
+    "status",
+    "request_transaction_id",
+]
 
 # A REAL base64 public key: pk_hash() returns '' on a decode error (by
 # design -- a malformed signature must not break ingest), so a fake
@@ -100,7 +114,6 @@ class FakeSheets:
         self.receipts = [RECEIPTS_HEADERS]
         self.contribs = [CONTRIB_HEADERS, ["Gary Teh", "", "", "", SIG]]
         self.cfr = [CFR_HEADERS]
-        self.track = [TRACK_HEADERS]
         self.updates: list = []
         self.sids: list = []
 
@@ -134,20 +147,25 @@ class FakeSheets:
             return self.contribs
         if "'tree planting'" in rng:
             return self.cfr
-        if "Tree Planting Update" in rng:
-            return [[r[1]] if len(r) > 1 else [] for r in self.track[1:]]
         raise AssertionError(rng)
 
     def _tab(self, tab):
-        return {
+        """Strict whitelist -- a tab the real sheet does NOT have must fail here.
+
+        A permissive fake is how the claim shipped writing to 'Tree Planting
+        Update', a tab the Sheets API answers 400 on.
+        """
+        known = {
             "Telegram Chat Logs": self.chat,
             "SunMint Tree Planting": self.sunmint,
             "offchain transactions": self.offchain,
             "Asset Receipts": self.receipts,
             "Contributors Digital Signatures": self.contribs,
             "tree planting": self.cfr,
-            "Tree Planting Update": self.track,
-        }[tab]
+        }
+        if tab not in known:
+            raise AssertionError(f"unknown tab {tab!r} -- the real sheet has no such tab")
+        return known[tab]
 
     def append_row(self, sid, rng, row):
         self.sids.append(sid)
@@ -157,19 +175,50 @@ class FakeSheets:
             self.offchain.append(list(row))
         elif "'tree planting'" in rng:
             self.cfr.append(list(row))
-        elif "Tree Planting Update" in rng:
-            self.track.append(list(row))
         else:
             raise AssertionError(rng)
         return {}
 
     def batch_update(self, sid, data):
         self.updates.append((sid, data))
+        for d in data:
+            self._apply(d["range"], d["values"])
         return {}
 
     def update_cell(self, sid, rng, value):
         self.updates.append((sid, [{"range": rng, "values": [[value]]}]))
+        self._apply(rng, [[value]])
         return {}
+
+    @staticmethod
+    def _split_cell(cell):
+        letters = "".join(ch for ch in cell if ch.isalpha())
+        digits = "".join(ch for ch in cell if ch.isdigit())
+        col = 0
+        for ch in letters:
+            col = col * 26 + (ord(ch.upper()) - ord("A") + 1)
+        return col, int(digits)
+
+    def _apply(self, rng, values):
+        """Write the batch_update payload into the in-memory tab.
+
+        A fake that records but never applies makes an in-place completion look
+        like a no-op (the claim row would still read CLAIM_STATUS afterwards).
+        """
+        tab, cells = rng.split("!", 1)
+        body = self._tab(tab.strip("'").replace("''", "'"))
+        start = cells.split(":")[0]
+        col0, row0 = self._split_cell(start)
+        for ri, row_values in enumerate(values):
+            target = row0 - 1 + ri
+            while len(body) <= target:
+                body.append([])
+            row = body[target]
+            for ci, value in enumerate(row_values):
+                idx = col0 - 1 + ci
+                while len(row) <= idx:
+                    row.append("")
+                row[idx] = value
 
     def cells(self, tab):
         return {
@@ -582,43 +631,204 @@ def test_pk_hash_is_stable_and_empty_on_a_malformed_key():
 
 # --- claim / release ------------------------------------------------------------
 
-
-def test_claim_writes_the_update_id_marker_before_the_intake_row_exists(fake):
-    tp.claim(META)
-    appended = fake.track[-1]
-    assert appended[1] == "Edgar_u_1"
-    assert appended[7] == tp.CLAIMED_BY
+# The runner hands claim() the intake row's own text, which is where the
+# request tx id comes from -- so the claim Meta carries a real body.
+CLAIM_META = IntakeMeta(text=PLANTING_TEXT, update_id="Edgar_u_1", message_id="Edgar_m_1")
 
 
-def test_release_blanks_the_marker_so_the_apps_script_picks_the_event_up(fake):
-    tp.claim(META)
-    tp.release(META)
-    written = fake.cells(tp.TRACKING_TAB)
-    assert "" in written.values()
-    assert tp.RELEASED_BY in written.values()
+def _txid() -> str:
+    return tp.parse(PLANTING_TEXT).request_tx_id
 
 
-def test_release_of_an_unknown_update_id_is_a_no_op(fake):
+def test_claim_writes_the_cells_the_apps_script_cron_dedupes_on(fake):
+    """getProcessedRequestTxIds_ (V), getProcessedMessageIds (D) and
+    getProcessedFileIds (H) all read the SunMint Tab itself, so the claim is a
+    stub ROW there -- an extra tab would be a marker neither cron reads."""
+    assert not hasattr(tp, "TRACKING_TAB")
+    tp.claim(CLAIM_META)
+    assert len(fake.sunmint) == 2  # header + exactly ONE stub
+    stub = fake.sunmint[-1]
+    assert len(stub) == tp.SUNMINT_WIDTH
+    assert stub[tp.COL_UPDATE_ID] == "Edgar_u_1"
+    assert stub[tp.COL_MESSAGE_ID] == "Edgar_m_1"
+    assert stub[tp.COL_REQUEST_TX] == _txid()
+    assert stub[tp.COL_STATUS] == tp.CLAIM_STATUS
+    assert stub[tp.COL_STATUS] != tp.STATUS_NEW  # the link handler resolves NEW rows
+
+
+def test_claim_never_touches_a_tab_outside_the_whitelist(fake):
+    """FakeSheets now raises on an unknown tab, so an arming run would fail here."""
+    tp.claim(CLAIM_META)
+    assert all(
+        "SunMint Tree Planting" in r or "tree planting" in r or "!" not in r
+        for _, data in fake.updates
+        for d in data
+        for r in [d["range"]]
+    )
+
+
+def test_an_in_flight_claim_stub_does_not_satisfy_the_dedupe_belts(fake):
+    """The claim writes V and D itself, so the handler's OWN dedupe must not read
+    the stub back as "already processed" -- otherwise arming parks every event at
+    PROCESSING and nothing is ever written. The crons still skip it (no status
+    filter), which is what the claim is for."""
+    tp.claim(CLAIM_META)
+    assert _txid() not in tp.processed_request_tx_ids()
+    assert "Edgar_m_1" not in tp.processed_message_ids()
+    assert _txid() not in tp.find_txids(tp.OPS_SHEET_ID)
+    assert tp.is_seen(PLANTING_TEXT) is False
+
+
+def test_a_settled_row_still_satisfies_the_dedupe_belts(fake):
+    tp.claim(CLAIM_META)
+    tp.handle(_ctx(intake=CLAIM_META))
+    assert _txid() in tp.processed_request_tx_ids()
+    assert "Edgar_m_1" in tp.processed_message_ids()
+    assert tp.is_seen(PLANTING_TEXT) is True  # a re-fire is deduped
+
+
+def test_handle_completes_the_claim_stub_in_place(fake):
+    tp.claim(CLAIM_META)
+    tp.handle(_ctx(intake=CLAIM_META))
+    assert len(fake.sunmint) == 2  # still ONE data row: never two rows per tx id
+    row = fake.sunmint[-1]
+    assert row[tp.COL_STATUS] == tp.STATUS_NEW
+    assert row[tp.COL_REQUEST_TX] == _txid()
+    assert row[tp.COL_MESSAGE_ID] == "Edgar_m_1"
+
+
+def test_release_blanks_the_three_dedupe_cells_so_the_cron_re_picks_it(fake):
+    tp.claim(CLAIM_META)
+    tp.release(CLAIM_META)
+    ranges = [d["range"] for _, data in fake.updates for d in data]
+    assert len(ranges) == 3
+    assert any(r.endswith("SunMint Tree Planting'!D2") for r in ranges)
+    assert any(r.endswith("SunMint Tree Planting'!H2") for r in ranges)
+    assert any(r.endswith("SunMint Tree Planting'!V2") for r in ranges)
+    assert all(v == "" for _, data in fake.updates for d in data for v in d["values"][0])
+
+
+def test_release_of_an_unknown_txid_is_a_no_op(fake):
     tp.release(IntakeMeta(text="", update_id="nope", message_id="m"))
     assert fake.updates == []
 
 
-def test_complete_stamps_the_script_name_and_the_row_number(fake):
-    tp.claim(META)
-    tp.handle(_ctx())
-    written = fake.cells(tp.TRACKING_TAB)
-    assert tp.PROCESSED_BY in written.values()
-    assert 2 in written.values()  # the SunMint row number
+def test_release_leaves_an_already_completed_row_alone(fake):
+    """The claim-row lookup keys on the placeholder status, so a released-after-
+    success event cannot blank the dedupe cells of a row that already landed."""
+    tp.claim(CLAIM_META)
+    tp.handle(_ctx(intake=CLAIM_META))
+    before = len(fake.updates)
+    tp.release(CLAIM_META)
+    assert len(fake.updates) == before
 
 
-def test_tracking_tab_is_the_claim_marker_not_a_stub_row_in_the_public_tab(fake):
-    """A stub row carrying the txid in the SunMint tab would give the link
-    handler two non-INVALID rows for one transaction, and
-    tplResolveSunmintRowIndex_ fails closed on ambiguity -- the tree could never
-    be linked to its sold bag."""
-    tp.claim(META)
-    assert len(fake.sunmint) == 1
-    assert len(fake.track) == 2
+CFR_ORIGIN_TEXT = PLANTING_TEXT.replace(
+    "--------", "- Submission Source: https://cfr.truesight.me/x\n--------"
+)
+CFR_CLAIM_META = IntakeMeta(text=CFR_ORIGIN_TEXT, update_id="Edgar_u_1", message_id="Edgar_m_1")
+
+
+def test_claim_appends_the_cfr_stub_for_a_cfr_origin_submission(fake, monkeypatch):
+    """The CFR cron dedupes on its OWN tab (cfrSubSeenUpdateIds_ /
+    cfrSubSeenRequestTxKeys_), so a CFR-origin claim needs a stub there too."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim(CFR_CLAIM_META)
+    assert len(fake.cfr) == 2
+    stub = fake.cfr[-1]
+    assert stub[tp.CFR_COL_UPDATE_ID] == "Edgar_u_1"
+    assert stub[tp.CFR_COL_REQUEST_TX] == "e5f6txid"
+    assert stub[tp.CFR_COL_STATUS] == tp.CLAIM_STATUS
+    tp.claim(CFR_CLAIM_META)  # a retry re-uses the stub, never a second row
+    assert len(fake.cfr) == 2
+
+
+def test_cfr_mirror_upgrades_the_cfr_claim_stub_in_place(fake, monkeypatch):
+    """The mirror must find its OWN claim stub by tx id (cfr_seen_tx would call
+    that stub 'already mirrored') and fill it, not append a duplicate."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    fake.cfr.append(tp._cfr_claim_stub(CFR_CLAIM_META, "e5f6txid"))
+    assert tp.mirror_cfr(fake.chat[1], tp.parse(CFR_ORIGIN_TEXT), "Edgar_u_1") is True
+    assert len(fake.cfr) == 2  # upgraded in place
+    row = fake.cfr[1]
+    assert row[tp.CFR_COL_REQUEST_TX] == "e5f6txid"
+    assert row[tp.CFR_COL_STATUS] == tp.CFR_STATUS_RECORDED
+
+
+def test_release_blanks_the_two_cfr_dedupe_cells_as_well(fake, monkeypatch):
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    tp.claim(CFR_CLAIM_META)
+    tp.release(CFR_CLAIM_META)
+    ranges = [d["range"] for sid, data in fake.updates if "cfr-sheet" in sid for d in data]
+    assert ranges == ["'tree planting'!B2", "'tree planting'!K2"]  # header-located
+    assert fake.cfr[1][tp.CFR_COL_UPDATE_ID] == ""
+    assert fake.cfr[1][tp.CFR_COL_REQUEST_TX] == ""
+
+
+def test_release_cfr_leg_falls_back_to_the_positional_columns(fake, monkeypatch):
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    fake.cfr[0] = ["h"] * tp.CFR_TREE_WIDTH  # no readable headers
+    fake.cfr.append(tp._cfr_claim_stub(CFR_CLAIM_META, "e5f6txid"))
+    tp.release(CFR_CLAIM_META)
+    ranges = [d["range"] for sid, data in fake.updates if "cfr-sheet" in sid for d in data]
+    assert len(ranges) == 2
+    assert fake.cfr[1][tp.CFR_COL_REQUEST_TX] == ""
+
+
+def test_claim_row_helper_falls_back_to_positions_and_skips_short_rows():
+    """No readable headers (or a gappy tab) must not disable the lookup."""
+    stub = [""] * tp.SUNMINT_WIDTH
+    stub[tp.COL_REQUEST_TX] = "tx-1"
+    stub[tp.COL_STATUS] = tp.CLAIM_STATUS
+    # The lookup scans bottom-up, so the blank / short rows must sit BELOW the
+    # stub for the skip path to be exercised at all.
+    rows = [["h"] * tp.SUNMINT_WIDTH, ["x"] * 3, stub, [], [""] * 2, []]
+    assert tp._claim_row(rows, "request_transaction_id", "tx-1", "Status", 21, 12) == 3
+    assert tp._claim_row(rows, "nope", "tx-1", "Status", -1, 12) is None
+
+
+def test_an_unreadable_status_header_falls_back_to_the_positional_column(fake):
+    """find_txids / _settled_rows must still exclude a stub when the header row
+    carries no readable 'Status' label."""
+    bare = list(SUNMINT_HEADERS)
+    bare[tp.COL_STATUS] = "state"
+    fake.sunmint[0] = bare
+    stub = [""] * tp.SUNMINT_WIDTH
+    stub[tp.COL_REQUEST_TX] = "tx-inflight"
+    stub[tp.COL_MESSAGE_ID] = "Edgar_m_9"
+    stub[tp.COL_STATUS] = tp.CLAIM_STATUS
+    fake.sunmint.append(stub)
+    settled = [""] * tp.SUNMINT_WIDTH
+    settled[tp.COL_REQUEST_TX] = "tx-done"
+    settled[tp.COL_MESSAGE_ID] = "Edgar_m_8"
+    settled[tp.COL_STATUS] = tp.STATUS_NEW
+    fake.sunmint.append(settled)
+    assert "tx-inflight" not in tp.find_txids(tp.OPS_SHEET_ID)
+    assert "tx-done" in tp.find_txids(tp.OPS_SHEET_ID)
+    assert "Edgar_m_9" not in tp.processed_message_ids()
+    assert "Edgar_m_8" in tp.processed_message_ids()
+
+
+def test_claim_writes_no_cfr_marker_when_the_cfr_sheet_id_is_unset(fake):
+    tp.claim(CLAIM_META)
+    assert len(fake.cfr) == 1  # header only
+
+
+def test_cfr_claim_stub_carries_the_two_keys_the_cfr_cron_dedupes_on():
+    stub = tp._cfr_claim_stub(CLAIM_META, "tx-1")
+    assert len(stub) == tp.CFR_TREE_WIDTH
+    assert stub[tp.CFR_COL_UPDATE_ID] == "Edgar_u_1"
+    assert stub[tp.CFR_COL_REQUEST_TX] == "tx-1"
+    assert stub[tp.CFR_COL_STATUS] == tp.CLAIM_STATUS
+
+
+def test_cfr_claim_row_only_matches_an_in_flight_stub(fake):
+    fake.cfr.append(tp._cfr_claim_stub(CLAIM_META, "tx-1"))
+    assert tp._cfr_claim_row("cfr_sid", "tx-1") == 2
+    fake.cfr[1][tp.CFR_COL_STATUS] = tp.CFR_STATUS_RECORDED  # completed
+    assert tp._cfr_claim_row("cfr_sid", "tx-1") is None
+    assert tp._cfr_claim_row("cfr_sid", "") is None
+    assert tp._cfr_claim_row("", "tx-1") is None
 
 
 # --- row numbering --------------------------------------------------------------
@@ -1079,9 +1289,11 @@ def test_is_seen_is_false_for_text_carrying_no_txid(fake):
     assert tp.is_seen("[TREE PLANTING EVENT]\n- Species: Cacao") is False
 
 
-def test_tracking_row_returns_none_when_no_row_matches(fake):
-    fake.track = [TRACK_HEADERS, ["x", "Edgar_someone_else"]]
-    assert tp._tracking_row("Edgar_u_1") is None
+def test_claim_row_lookup_returns_none_when_no_row_matches(fake):
+    assert tp._sunmint_claim_row("Edgar_nope") is None
+    assert tp._sunmint_claim_row("") is None
+    fake.sunmint.append(["x"] * tp.SUNMINT_WIDTH)  # a short row must not blow up
+    assert tp._sunmint_claim_row("Edgar_nope") is None
 
 
 def test_cell_past_the_end_of_a_short_row_is_empty():
