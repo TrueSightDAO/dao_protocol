@@ -121,7 +121,7 @@ def _meta():
     return IntakeMeta(text=EVENT, update_id="Edgar_9001", message_id="171")
 
 
-def _existing(**cols):
+def _existing(cols):
     row = [""] * len(HEADERS)
     for idx, value in cols.items():
         row[int(idx)] = value
@@ -240,14 +240,14 @@ def test_col_letter():
     ],
 )
 def test_build_plan_reports_the_dedupe_hit(cols, expected):
-    rows = [list(HEADERS), _existing(**cols)]
+    rows = [list(HEADERS), _existing(cols)]
     plan = tp.build_plan(_meta(), EVENT, list(HEADERS), rows, tp.ChatContext())
     assert plan.dedupe_hit == expected
     assert plan.outcome == f"skipped: duplicate ({expected})"
 
 
 def test_build_plan_ignores_its_own_claim_stub():
-    stub = _existing(**{0: "Edgar_9001", 3: "171", 7: "FILEID123", 21: TXID})
+    stub = _existing({0: "Edgar_9001", 3: "171", 7: "FILEID123", 21: TXID})
     rows = [list(HEADERS), stub]
     plan = tp.build_plan(_meta(), EVENT, list(HEADERS), rows, tp.ChatContext())
     assert plan.dedupe_hit == ""
@@ -301,7 +301,7 @@ def test_handle_completes_the_claim_row(fake):
 
 
 def test_handle_does_not_write_a_duplicate(fake):
-    fake.tab.append(_existing(**{21: TXID}))
+    fake.tab.append(_existing({21: TXID}))
     tp.claim(_meta())
     ctx = NativeContext(text=EVENT, flow=tp.FLOW, mode="on", dry_run=False, intake=_meta())
     plan = tp.handle(ctx)
