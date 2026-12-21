@@ -682,18 +682,24 @@ def _correct_claim_row(meta: IntakeMeta) -> int:
     exist yet. By the time ``handle()`` runs the row does exist, and its number is what
     the Apps Script cron's ``processedRowNumbers`` set actually matches on. So it is
     corrected before any ledger leg is booked: while col A still holds the prediction
-    the cron could replay an event whose money has already moved.
+    the cron could replay an event whose money has already moved. Raises when the intake
+    row cannot be found, so the runner releases the claim instead of leaving the stale
+    prediction in place.
     """
     row = _tracking_row_for(meta.update_id)
     if row is None:
         raise RuntimeError(f"claim row for {meta.update_id} vanished")
     chat_row = _chat_log_row_for(meta.message_id)
     if chat_row is None:
-        logger.warning(
-            "tree_planting_link: intake row for %s not found -- col A stays predicted",
-            meta.message_id,
+        # GENERAL CHECK (never strand / never replay): col A is what the Apps Script cron's
+        # processedRowNumbers matches on. Leaving the PREDICTED number there does not strand
+        # the event -- it makes the cron fail to recognise it as processed and replay it,
+        # appending the legs a second time. Raise instead: the runner's documented contract
+        # is that ANY exception releases the claim, so the cron picks the event up normally.
+        raise RuntimeError(
+            f"intake row for {meta.message_id} not found -- refusing to leave a stale "
+            "predicted chat-log row number in col A"
         )
-        return row
     sheets.batch_update(
         OPS_SHEET_ID,
         [{"range": f"{_q(TRACKING_TAB)}!A{row}", "values": [[chat_row]]}],

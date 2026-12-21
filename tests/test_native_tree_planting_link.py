@@ -902,6 +902,7 @@ def test_chat_log_row_for_blank_and_absent(fake):
 def test_handle_on_records_every_refusal(fake):
     """handle() logs each refusal: plan.refused must carry the reason, not just release it."""
     fake.tabs[(OPS, tpl.TRACKING_TAB)].append(mk(8, {0: "", 1: "9001", 7: tpl.CLAIMED_BY}))
+    fake.tabs[(OPS, tpl.CHAT_LOGS_TAB)].append(mk(6, {0: "9002", 3: "777"}))
     text = link_text(qr="")
     plan = tpl.handle(ctx(text, dry_run=False, intake=meta(text)))
     assert plan.outcome == "REJECTED"
@@ -925,9 +926,11 @@ def test_correct_claim_row_raises_when_the_claim_row_vanished(fake):
     assert fake.updates == []
 
 
-def test_correct_claim_row_leaves_col_a_when_the_intake_row_is_missing(fake):
+def test_correct_claim_row_raises_when_the_intake_row_is_missing(fake):
+    """No stale predicted col A: the cron would replay the event and double-book the legs."""
     fake.tabs[(OPS, tpl.TRACKING_TAB)].append(mk(8, {0: 3, 1: "9001", 7: tpl.CLAIMED_BY}))
-    assert tpl._correct_claim_row(meta(link_text(), update_id="9001")) == 2
+    with pytest.raises(RuntimeError):
+        tpl._correct_claim_row(meta(link_text(), update_id="9001"))
     assert fake.updates == []  # nothing guessed, nothing written
 
 
@@ -955,6 +958,23 @@ def test_handle_on_corrects_col_a_before_booking_any_leg(monkeypatch):
     track = order.index("update:" + tpl.TRACKING_TAB)
     legs = [i for i, e in enumerate(order) if e.startswith("append:")]
     assert legs and track < legs[0]
+
+
+def test_handle_on_raises_when_the_intake_row_is_missing(monkeypatch):
+    """GENERAL CHECK: no handle() path may return leaving a stale PREDICTED col A behind.
+
+    Col A is the Apps Script cron's replay guard (``processedRowNumbers``). Continuing with
+    the predicted number would make the cron fail to recognise the event as processed and
+    replay it -- appending every leg a second time. Raising is the documented runner
+    contract: ANY exception releases the claim, so the cron picks the event up normally.
+    """
+    f = build()
+    install(monkeypatch, f)
+    f.tabs[(OPS, tpl.TRACKING_TAB)].append(mk(8, {0: "", 1: "9001", 7: tpl.CLAIMED_BY}))
+    text = link_text()
+    with pytest.raises(RuntimeError):
+        tpl.handle(ctx(text, dry_run=False, intake=meta(text)))
+    assert f.appends == []
 
 
 # ---------------------------------------------------------------- customer contributor
