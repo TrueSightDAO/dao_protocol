@@ -62,7 +62,7 @@ Probed with `cypher_defense` (the default client) reading `A1:B1` on each resolv
 | AGL13 | 9/14/2025 | `1w3D0y9iPMu7kR9SuS6WNmIAym6FGUql9vUL2pD_qGR4` | OK — `Unit Costing Economics` |
 | AGL14 | 9/21/2025 | `18ZfEddlEwcNYTc6H0FHtfG948yZ8xCWMY_FmSsIv8cc` | OK — `Unit Costing Economics` |
 | AGL15 | 2/16/2026 | `1tXgDss-AAdAFgBWVcW4ESRzRTodRmXyp7JxwBb0A-fE` | OK — accessible (tab name differs from `Unit Costing Economics`) |
-| AGL16 | — | `1xesQdwcNt9lBxAUgtdqNwHE83n13wDyRxZIN4Ae6ijg` | **403 — caller has no permission** |
+| AGL16 | — | `1xesQdwcNt9lBxAUgtdqNwHE83n13wDyRxZIN4Ae6ijg` | OK — re-probed by Envoy from the **Edgar host** with `cypher_defense` (2026-12-21): tabs `Unit Costing Economics`, `Balance`, `Transactions`, `State`. The earlier 403 came from the autopilot box's probe. |
 | AGL0 | 7/16/2025 | *(blank — no Resolved URL)* | **n/a — row has no resolved URL** |
 | SEF1 | 8/31/2025 | `1KDGSrveZWj635aEDMUyVagTA_y_TVjeQbqlQF-GQq5g` | OK — `Transactions` |
 | PP1 | 8/31/2025 | `1vzo_2QF42nCMjt6aeZ2D7tuucgRHike4Ws_pebJxGik` | OK — `Transactions` |
@@ -76,16 +76,13 @@ Reached directly (not via col 27, referenced from `truesight_dao_client/server/s
 |---|---|---|---|
 | ops sheet | `1qbZZhf-_7xzmDTriaJVWj6OZshyQsFkdsAV8-pyzASQ` | OK — `Telegram Chat Logs` | `telegram_raw_log.py`, `inventory_movements.py`, `transactions.py` |
 
-**Result: 19 of 20 ledger rows readable; 1 is a genuine missing share; 1 has no resolved URL.**
+**Result: 20 of 21 ledger rows readable from the Edgar host; 1 (AGL0) has no resolved URL.** Lesson: probe from the host that runs the flow.
 
 ---
 
 ## 4. Two known holes this audit surfaced
 
-1. **AGL16 is not shared with `cypher_defense`.** It is the newest ledger in the listing (row
-   registered 2026-08, empty `Updated Date`) and the only one that 403s. Any native flow that
-   books into AGL16 — including the managed-ledger sales stage (KAN-291) — will fail at runtime
-   until the share is granted.
+1. ~~AGL16 is not shared with `cypher_defense`.~~ **Corrected by Envoy:** AGL16 is readable from the Edgar host. The 403 was an artefact of probing from the autopilot box.
 2. **AGL0 has no `Resolved URL`.** Any resolver that assumes column 27 is populated will crash on
    this row. `native/` resolvers must handle a blank resolved URL explicitly (skip with a reason),
    not assume a string.
@@ -99,7 +96,7 @@ Reached directly (not via col 27, referenced from `truesight_dao_client/server/s
 
 | # | Request | Why |
 |---|---|---|
-| 1 | Share the **AGL16** spreadsheet `1xesQdwcNt9lBxAUgtdqNwHE83n13wDyRxZIN4Ae6ijg` with `cypher_defense` (read/write) | only ledger that 403s; blocks any flow booking into AGL16 |
+| 1 | ~~Share AGL16~~: **not needed**, already readable from Edgar (verify write access at first live AGL16 booking) | corrected 2026-12-21 |
 | 2 | Populate (or explicitly retire) **AGL0**'s `Resolved URL` in `Shipment Ledger Listing` col 27 | a blank cell a resolver cannot distinguish from a bug |
 | 3 | If any KAN-282..291 flow needs `tdg_scoring`, `upc_barcode` or `agroverse_market_research` on Edgar: deploy that key file to `/home/ubuntu/dao_protocol/config/google/` **or** re-share the tab with `cypher_defense` | those three SAs are absent from the host |
 
@@ -110,11 +107,11 @@ Reached directly (not via col 27, referenced from `truesight_dao_client/server/s
 | Ticket | Flow | Target sheet / tab | SA required | Status |
 |---|---|---|---|---|
 | KAN-282 | QR CODE UPDATE EVENT | **Agroverse QR codes** tab, Main Ledger `1GE7PUq…` | `cypher_defense` (or `agroverse_qr_code_manager`) | **OK — no new share needed** |
-| KAN-283..285 | ledger transaction routes | resolved ledger per §3 | `cypher_defense` | OK except **AGL16 (403)** |
-| KAN-286 | payout registration | resolved ledger | `cypher_defense` | OK except AGL16 |
-| KAN-287 | payout event | resolved ledger | `cypher_defense` | OK except AGL16 |
-| KAN-288 | plot financing | resolved ledger | `cypher_defense` | OK except AGL16 |
-| KAN-289..291 | sales booking (incl. managed ledger) | resolved ledger, may include **AGL16** | `cypher_defense` | **blocked on AGL16 share** |
+| KAN-283..285 | ledger transaction routes | resolved ledger per §3 | `cypher_defense` | OK |
+| KAN-286 | payout registration | resolved ledger | `cypher_defense` | OK |
+| KAN-287 | payout event | resolved ledger | `cypher_defense` | OK |
+| KAN-288 | plot financing | resolved ledger | `cypher_defense` | OK |
+| KAN-289..291 | sales booking (incl. managed ledger) | resolved ledger, may include **AGL16** | `cypher_defense` | OK (AGL16 readable from Edgar) |
 
 KAN-282 is the one flow ticket in the epic that is **already unblocked on access**: the `Agroverse QR
 codes` tab lives in the Main Ledger
