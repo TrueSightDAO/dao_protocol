@@ -103,9 +103,14 @@ class FakeSheets:
         self.track = [TRACK_HEADERS]
         self.updates: list = []
         self.sids: list = []
+        # The real Sheets API never auto-creates a tab: a read or an append
+        # aimed at a missing one is a hard 400. Model that, so a code path
+        # that assumes the claim tab exists fails here instead of in prod.
+        self.tab_missing: set = set()
 
     def get_values(self, sid, rng):
         self.sids.append(sid)
+        self._assert_present(rng)
         # A single-cell read ("'Tab'!X1:X1") must return just that cell, the way
         # the real API does -- otherwise a header probe reads row 1 col A and
         # thinks a blank column already has a header.
@@ -138,6 +143,11 @@ class FakeSheets:
             return [[r[1]] if len(r) > 1 else [] for r in self.track[1:]]
         raise AssertionError(rng)
 
+    def _assert_present(self, rng):
+        tab = rng.split("!")[0].strip("'")
+        if tab in self.tab_missing:
+            raise RuntimeError(f"400: tab {tab!r} not found")
+
     def _tab(self, tab):
         return {
             "Telegram Chat Logs": self.chat,
@@ -151,6 +161,7 @@ class FakeSheets:
 
     def append_row(self, sid, rng, row):
         self.sids.append(sid)
+        self._assert_present(rng)
         if "SunMint Tree Planting" in rng:
             self.sunmint.append(list(row))
         elif "offchain transactions" in rng:
@@ -164,6 +175,8 @@ class FakeSheets:
         return {}
 
     def batch_update(self, sid, data):
+        for d in data:
+            self._assert_present(d["range"])
         self.updates.append((sid, data))
         return {}
 
@@ -601,6 +614,51 @@ def test_release_blanks_the_marker_so_the_apps_script_picks_the_event_up(fake):
 def test_release_of_an_unknown_update_id_is_a_no_op(fake):
     tp.release(IntakeMeta(text="", update_id="nope", message_id="m"))
     assert fake.updates == []
+
+
+# --- the claim tab may not exist (a hard 400 from the Sheets API) -------------
+
+
+def test_claim_is_a_no_op_when_the_claim_tab_is_missing(fake):
+    """Appending to a missing tab is a 400 -- it must not be attempted, and a
+    planting must never fail because the claim marker cannot be written."""
+    before = len(fake.track)
+    fake.tab_missing.add(tp.TRACKING_TAB)
+    tp.claim(META)
+    assert len(fake.track) == before
+    assert fake.updates == []
+
+
+def test_tracking_tab_exists_probes_a_single_cell(fake):
+    assert tp._tracking_tab_exists() is True
+    fake.tab_missing.add(tp.TRACKING_TAB)
+    assert tp._tracking_tab_exists() is False
+
+
+def test_tracking_row_returns_none_when_the_tab_is_missing(fake):
+    fake.tab_missing.add(tp.TRACKING_TAB)
+    assert tp._tracking_row("Edgar_u_1") is None
+
+
+def test_release_is_a_no_op_when_the_claim_tab_is_missing(fake):
+    fake.tab_missing.add(tp.TRACKING_TAB)
+    tp.release(META)
+    assert fake.updates == []
+
+
+def test_complete_is_a_no_op_when_the_claim_tab_is_missing(fake):
+    fake.tab_missing.add(tp.TRACKING_TAB)
+    tp._complete(META, 2, 2, "TREE_PLANTED")
+    assert fake.updates == []
+
+
+def test_handle_without_the_claim_tab_STILL_writes_the_sunmint_row(fake):
+    """THE regression. A missing claim tab degrades to "no cron claim" -- the
+    Apps Script cron may then double-process, which is the same state release()
+    already produces. It must never lose the tree."""
+    fake.tab_missing.add(tp.TRACKING_TAB)
+    tp.handle(_ctx())
+    assert len(fake.sunmint) == 2, "the SunMint row must still land"
 
 
 def test_complete_stamps_the_script_name_and_the_row_number(fake):

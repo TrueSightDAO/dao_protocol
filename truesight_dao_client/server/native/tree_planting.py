@@ -425,9 +425,34 @@ def _today() -> str:
 # --- tracking row: claim / complete / release --------------------------------
 
 
+def _tracking_tab_exists() -> bool:
+    """Probe whether the claim tab exists on the ops sheet.
+
+    The tab is NOT guaranteed to be present, and appending to a tab that does
+    not exist is a hard 400 from the Sheets API (it never auto-creates one) --
+    which would turn a successful planting into a failed intake. Probing a
+    single cell first lets a missing tab degrade to "no claim": the Apps Script
+    cron may then also process this event, which is exactly the state
+    ``release`` already produces.
+    """
+    try:
+        sheets.get_values(OPS_SHEET_ID, f"{_q(TRACKING_TAB)}!A1:A1")
+    except Exception:
+        logger.warning(
+            "tree_planting: claim tab %r is missing on the ops sheet -- skipping the "
+            "cron-coexistence claim",
+            TRACKING_TAB,
+        )
+        return False
+    return True
+
+
 def _tracking_row(update_id: str) -> int | None:
     """1-based row on the tracking tab carrying ``update_id`` in col B."""
-    values = sheets.get_values(OPS_SHEET_ID, f"{_q(TRACKING_TAB)}!B2:B") or []
+    try:
+        values = sheets.get_values(OPS_SHEET_ID, f"{_q(TRACKING_TAB)}!B2:B") or []
+    except Exception:
+        return None
     for offset, row in enumerate(values):
         if row and str(row[0]).strip() == str(update_id).strip():
             return offset + 2
@@ -436,7 +461,10 @@ def _tracking_row(update_id: str) -> int | None:
 
 def claim(meta: IntakeMeta) -> None:
     """Write the claim marker BEFORE the intake row exists, so the Apps Script
-    cron skips this submission."""
+    cron skips this submission. No-op when the claim tab is absent -- see
+    ``_tracking_tab_exists``."""
+    if not _tracking_tab_exists():
+        return
     sheets.append_row(
         OPS_SHEET_ID,
         f"{_q(TRACKING_TAB)}!A:K",
