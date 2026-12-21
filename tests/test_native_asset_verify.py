@@ -55,7 +55,7 @@ class FakeLedger:
         self.writes: list = []
         self.empty_e1 = False
 
-    def get_values(self, spreadsheet_id, a1_range, key_path=None, value_render_option=None):
+    def get_values(self, spreadsheet_id, a1_range, key_path=None, value_render_option=None, **_kw):
         assert spreadsheet_id == av.MAIN_LEDGER_ID
         assert key_path is None
         # GAS reads these cells with Range.getValue(), which returns the RAW value. The Sheets
