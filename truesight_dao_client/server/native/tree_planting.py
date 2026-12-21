@@ -16,17 +16,25 @@ ONE event, TWO Apps Script targets -- both are performed here:
 this flow succeeds in ``on`` mode. Neither target may be dropped: the CFR one is
 ADDITIVE, and the SunMint one feeds the public tree index.
 
-Cron coexistence: the tracking row (``Tree Planting Update``) is CLAIMED before
-the intake row exists (col B = update id, so the cron -- which dedupes on the
-SunMint tab's own columns -- skips it), COMPLETED by the handler, and RELEASED on
-failure.
+Cron coexistence: the claim is a STUB ROW IN ``SunMint Tree Planting`` itself.
+That tab is the ONLY surface the Apps Script cron dedupes on, so a marker kept
+anywhere else cannot block it -- the stub therefore carries the cron's own two
+belts, and nothing else is invented:
 
-Why a dedicated tab and NOT a marker row in ``SunMint Tree Planting``:
-``process_tree_planting_link.js`` resolves a SunMint row by
-``request_transaction_id`` (col V) and FAILS CLOSED when more than one
-non-INVALID row shares it (``tplResolveSunmintRowIndex_``). A claim stub
-carrying the txid would therefore make every claimed tree permanently
-unlinkable from its sold QR bag once the real row landed.
+  * col D ``Telegram Message ID``     -- ``getProcessedMessageIds``;
+  * col V ``request_transaction_id``  -- ``getProcessedRequestTxIds_`` (the
+    authoritative belt, header-located).
+
+The stub's col M ``Status`` is a non-``NEW`` marker, so a [TREE PLANTING LINK
+EVENT] that races ahead of the handler is rejected instead of being linked to a
+half-written tree. :func:`handle` then OVERWRITES that same row with the real
+planting -- it never appends a second one. That is what keeps
+``tplResolveSunmintRowIndex_`` unambiguous: it FAILS CLOSED when more than one
+non-INVALID row shares a txid, so a stub left lying beside a real row would
+make the tree permanently unlinkable from its sold QR bag. :func:`release`
+blanks the two belt cells, so the Apps Script cron picks the event up instead.
+
+There is deliberately NO separate tracking tab.
 """
 
 from __future__ import annotations
@@ -58,7 +66,6 @@ MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 
 CHAT_LOGS_TAB = "Telegram Chat Logs"
 SUNMINT_TAB = "SunMint Tree Planting"
-TRACKING_TAB = "Tree Planting Update"
 CONTRIBUTORS_TAB = "Contributors Digital Signatures"
 OFFCHAIN_TAB = "offchain transactions"
 ASSET_RECEIPTS_TAB = "Asset Receipts"
@@ -87,6 +94,19 @@ def _telegram_token() -> str:
 PROCESSED_BY = "Edgar native (KAN-284)"
 CLAIMED_BY = "Edgar native (KAN-284) - claimed"
 RELEASED_BY = "Edgar native (KAN-284) - released to Apps Script"
+
+# The SAME marker shape on the private `cfr program` tab, which has its OWN belts:
+# telegram_update_id (B) and request_transaction_id (K). Claiming the SunMint row
+# does nothing to that cron, so each target needs its own marker.
+CFR_COL_UPDATE_ID = 1
+CFR_COL_STATUS = 9
+CFR_COL_TX = 10
+CFR_CLAIMED_BY = "Edgar native (KAN-284) - claimed"
+CFR_RELEASED_BY = "Edgar native (KAN-284) - released to Apps Script"
+
+# GAS re-reads Telegram Chat Logs on every trigger, so a row that has not landed
+# yet is simply retried. We have already claimed, so we must NOT just return.
+NO_CHAT_ROW_REASON = "no Telegram Chat Logs row for this update id"
 
 # --- SunMint Tree Planting columns, 0-based (identical to the Apps Script) ----
 COL_UPDATE_ID = 0  # A
@@ -326,7 +346,11 @@ def cfr_seen_tx(spreadsheet_id: str, request_tx_id: str) -> bool:
     idx = _header_index(headers, "request_transaction_id")
     if idx < 0:
         return False
-    return any(len(r) > idx and str(r[idx]).strip() == tx for r in rows[1:])
+    # Our own claim stub carries this txid too -- without this the mirror would
+    # read its own marker as "already mirrored" and the row would never land.
+    return any(
+        len(r) > idx and str(r[idx]).strip() == tx and not _cfr_is_claim_stub(r) for r in rows[1:]
+    )
 
 
 def mirror_cfr(chat: list, parsed: "TreePlanting", update_id: str) -> bool:
@@ -350,6 +374,15 @@ def mirror_cfr(chat: list, parsed: "TreePlanting", update_id: str) -> bool:
         logger.info("cfr mirror: transaction already mirrored; skipping")
         return False
     row = cfr_tree_row(chat, parsed, update_id)
+    stub_row = _cfr_stub_row(spreadsheet_id, update_id)
+    if stub_row is not None:
+        # Complete the claim IN PLACE: appending beside the stub would leave two
+        # rows sharing this txid on the tab the CFR cron dedupes against.
+        sheets.batch_update(
+            spreadsheet_id,
+            [{"range": f"{_q(CFR_TAB)}!A{stub_row}:K{stub_row}", "values": [row]}],
+        )
+        return True
     sheets.append_row(spreadsheet_id, f"{_q(CFR_TAB)}!A:K", row)
     return True
 
@@ -382,6 +415,24 @@ def _rows(spreadsheet_id: str, tab: str) -> list[list]:
     return sheets.get_values(spreadsheet_id, f"{_q(tab)}!A:AZ") or []
 
 
+def _is_claim_stub(row: list) -> bool:
+    """True for a row THIS module wrote as a claim marker, never a real planting.
+
+    The stub lives in the SunMint tab (it has to -- that tab is the only surface
+    the Apps Script cron dedupes on), which means it also lands in the belts the
+    native flow itself reads. Without this filter a claim would make its own
+    event look like a duplicate: ``is_seen`` would return True at the top of
+    ``runner._run_one`` and the flow would return DUPLICATE having written
+    nothing at all.
+    """
+    return _cell(row, COL_STATUS).strip() in (CLAIMED_BY, RELEASED_BY)
+
+
+def _without_stubs(rows: list) -> list:
+    """Drop this module's own claim markers from a belt read."""
+    return [r for r in rows if not _is_claim_stub(r)]
+
+
 def find_txids(spreadsheet_id: str) -> set[str]:
     """The set of request_transaction_id values already on the SunMint tab."""
     rows = _rows(spreadsheet_id, SUNMINT_TAB)
@@ -389,7 +440,11 @@ def find_txids(spreadsheet_id: str) -> set[str]:
     idx = _header_index(headers, "request_transaction_id")
     if idx < 0:
         return set()
-    return {str(r[idx]).strip() for r in rows[1:] if len(r) > idx and str(r[idx]).strip()}
+    return {
+        str(r[idx]).strip()
+        for r in _without_stubs(rows[1:])
+        if len(r) > idx and str(r[idx]).strip()
+    }
 
 
 def is_seen(text: str) -> bool:
@@ -422,55 +477,157 @@ def _today() -> str:
     return datetime.now(SHEET_TZ).strftime("%Y-%m-%d")
 
 
-# --- tracking row: claim / complete / release --------------------------------
+# --- claim / release: the cron's OWN dedupe markers, in its own tab ----------
+#
+# The Apps Script cron reads no external ledger -- it dedupes on the SunMint tab
+# (col D message id, col V request transaction id). So that is where the claim
+# has to live. handle() completes the stub IN PLACE; a second row sharing the
+# txid would trip tplResolveSunmintRowIndex_'s ambiguity guard.
 
 
-def _tracking_row(update_id: str) -> int | None:
-    """1-based row on the tracking tab carrying ``update_id`` in col B."""
-    values = sheets.get_values(OPS_SHEET_ID, f"{_q(TRACKING_TAB)}!B2:B") or []
+def _cfr_is_claim_stub(row: list) -> bool:
+    """True for our own CFR marker row (claimed OR released)."""
+    return _cell(row, CFR_COL_STATUS).strip() in (CFR_CLAIMED_BY, CFR_RELEASED_BY)
+
+
+def _cfr_stub_row(spreadsheet_id: str, update_id: str) -> int | None:
+    """1-based CFR row that is OUR claim stub for ``update_id``, or None."""
+    if not str(update_id or "").strip():
+        return None
+    rows = _rows(spreadsheet_id, CFR_TAB)
+    for offset, row in enumerate(rows[1:]):
+        if str(_cell(row, CFR_COL_UPDATE_ID)).strip() != str(update_id).strip():
+            continue
+        if _cfr_is_claim_stub(row):
+            return offset + 2
+    return None
+
+
+def claim_cfr(meta: IntakeMeta) -> None:
+    """Append the CFR stub carrying THAT cron's own two dedupe belts.
+
+    The private ``cfr program`` cron never reads the SunMint tab -- it dedupes on
+    telegram_update_id (B) and request_transaction_id (K) of its OWN tab -- so the
+    SunMint claim alone leaves the CFR target open. No-op unless the sheet id is
+    set and the submission is CFR-origin; without the id there is nowhere to write
+    and the CFR cron simply keeps the event.
+    """
+    spreadsheet_id = cfr_program_spreadsheet_id()
+    if not spreadsheet_id:
+        return
+    parsed = parse(meta.text or "")
+    if origin_host(parsed.submission_source) != RECON_CFR_ORIGIN_HOST:
+        return
+    row = [""] * CFR_TREE_WIDTH
+    row[CFR_COL_UPDATE_ID] = meta.update_id
+    row[CFR_COL_STATUS] = CFR_CLAIMED_BY
+    row[CFR_COL_TX] = cfr_clean(parsed.request_tx_id)
+    sheets.append_row(spreadsheet_id, f"{_q(CFR_TAB)}!A:K", row)
+
+
+def release_cfr(update_id: str) -> None:
+    """Blank both CFR belts so that cron picks the event up instead."""
+    spreadsheet_id = cfr_program_spreadsheet_id()
+    if not spreadsheet_id:
+        return
+    row = _cfr_stub_row(spreadsheet_id, update_id)
+    if row is None:
+        return
+    sheets.batch_update(
+        spreadsheet_id,
+        [
+            {"range": f"{_q(CFR_TAB)}!B{row}", "values": [[""]]},
+            {"range": f"{_q(CFR_TAB)}!K{row}", "values": [[""]]},
+            {"range": f"{_q(CFR_TAB)}!J{row}", "values": [[CFR_RELEASED_BY]]},
+        ],
+    )
+
+
+def _stub_row(update_id: str) -> int | None:
+    """1-based SunMint row whose col A is ``update_id``, or None."""
+    if not str(update_id or "").strip():
+        return None
+    values = sheets.get_values(OPS_SHEET_ID, f"{_q(SUNMINT_TAB)}!A2:A") or []
     for offset, row in enumerate(values):
         if row and str(row[0]).strip() == str(update_id).strip():
             return offset + 2
     return None
 
 
+def _tx_column() -> int:
+    """0-based ``request_transaction_id`` column on the SunMint tab (default V)."""
+    rows = _rows(OPS_SHEET_ID, SUNMINT_TAB)[:1]
+    header = [str(h) for h in rows[0]] if rows else []
+    index = _header_index(header, "request_transaction_id")
+    return index if index >= 0 else COL_REQUEST_TX
+
+
 def claim(meta: IntakeMeta) -> None:
-    """Write the claim marker BEFORE the intake row exists, so the Apps Script
-    cron skips this submission."""
-    sheets.append_row(
-        OPS_SHEET_ID,
-        f"{_q(TRACKING_TAB)}!A:K",
-        ["", meta.update_id, "", "", "", "", "", CLAIMED_BY],
-    )
+    """Append the stub carrying the Apps Script cron's own two dedupe belts.
+
+    Written BEFORE the intake row exists, so the cron -- which reads the SunMint
+    tab on every trigger -- sees the txid and the message id and skips this event.
+    """
+    header = _rows(OPS_SHEET_ID, SUNMINT_TAB)[:1]
+    labels = [str(h) for h in header[0]] if header else []
+    width = max(SUNMINT_WIDTH, len(labels))
+    row = [""] * width
+    row[COL_UPDATE_ID] = meta.update_id
+    row[COL_MESSAGE_ID] = meta.message_id
+    row[COL_STATUS] = CLAIMED_BY
+    tx_index = _header_index(labels, "request_transaction_id")
+    if tx_index < 0:
+        tx_index = COL_REQUEST_TX
+    parsed = parse(meta.text or "")
+    if parsed.request_tx_id and tx_index < width:
+        row[tx_index] = parsed.request_tx_id
+    sheets.append_row(OPS_SHEET_ID, f"{_q(SUNMINT_TAB)}!A:W", row)
+    try:
+        claim_cfr(meta)
+    except Exception:
+        # The SunMint claim already landed. An unclaimable CFR tab only means that
+        # cron still owns the CFR row -- never fail the request over it.
+        logger.exception("cfr claim stub failed; the CFR cron keeps that target")
 
 
 def release(meta: IntakeMeta) -> None:
-    """Undo a claim so the Apps Script cron picks the event up instead."""
-    row = _tracking_row(meta.update_id)
+    """Blank every belt the Apps Script cron reads, so it re-picks this event.
+
+    D (message id), H (file ids) and the tx column are the three belts
+    ``getProcessedMessageIds`` / ``getProcessedFileIds`` /
+    ``getProcessedRequestTxIds_`` read. H is blanked too because a partially
+    applied completion can have set it already -- leaving it behind would let
+    the cron skip the event forever with nothing written.
+    """
+    row = _stub_row(meta.update_id)
     if row is None:
+        return
+    status = (sheets.get_values(OPS_SHEET_ID, f"{_q(SUNMINT_TAB)}!M{row}:M{row}") or [[""]])[0]
+    if (status[0] if status else "").strip() != CLAIMED_BY:
+        # handle() already completed this row in place (M is NEW/INVALID now). Blanking
+        # its belts would hand a WRITTEN tree back to the cron, which would then write
+        # it a second time (a duplicate tree plus a second reconcile booking). Leave it.
+        logger.error(
+            "tree_planting: release after completion for %s (row %s) -- not releasing; "
+            "check the reconcile booking for that row by hand",
+            meta.update_id,
+            row,
+        )
         return
     sheets.batch_update(
         OPS_SHEET_ID,
         [
-            {"range": f"{_q(TRACKING_TAB)}!A{row}:B{row}", "values": [["", ""]]},
-            {"range": f"{_q(TRACKING_TAB)}!H{row}", "values": [[RELEASED_BY]]},
+            {"range": f"{_q(SUNMINT_TAB)}!A{row}", "values": [[""]]},
+            {"range": f"{_q(SUNMINT_TAB)}!D{row}", "values": [[""]]},
+            {"range": f"{_q(SUNMINT_TAB)}!H{row}", "values": [[""]]},
+            {"range": f"{_q(SUNMINT_TAB)}!{col_letter(_tx_column())}{row}", "values": [[""]]},
+            {"range": f"{_q(SUNMINT_TAB)}!M{row}", "values": [[RELEASED_BY]]},
         ],
     )
-
-
-def _complete(meta: IntakeMeta, chat_row: int, sunmint_row: int, status: str) -> None:
-    row = _tracking_row(meta.update_id)
-    if row is None:
-        return
-    sheets.batch_update(
-        OPS_SHEET_ID,
-        [
-            {"range": f"{_q(TRACKING_TAB)}!A{row}", "values": [[chat_row]]},
-            {"range": f"{_q(TRACKING_TAB)}!H{row}", "values": [[PROCESSED_BY]]},
-            {"range": f"{_q(TRACKING_TAB)}!I{row}", "values": [[sunmint_row]]},
-            {"range": f"{_q(TRACKING_TAB)}!J{row}", "values": [[status]]},
-        ],
-    )
+    try:
+        release_cfr(meta.update_id)
+    except Exception:
+        logger.exception("cfr claim stub release failed")
 
 
 # --- the reconciliation booking (Main Ledger) --------------------------------
@@ -590,13 +747,13 @@ def _chat_rows() -> list[list]:
 def processed_file_ids() -> set[str]:
     """Col H (Telegram File IDs) of the SunMint tab, minus blank/``N/A``."""
     rows = _rows(OPS_SHEET_ID, SUNMINT_TAB)
-    return {_cell(r, COL_FILE_IDS).strip() for r in rows[1:]} - {"", NA}
+    return {_cell(r, COL_FILE_IDS).strip() for r in _without_stubs(rows[1:])} - {"", NA}
 
 
 def processed_message_ids() -> set[str]:
     """Col D (Message ID) of the SunMint tab -- the secondary dedup guard."""
     rows = _rows(OPS_SHEET_ID, SUNMINT_TAB)
-    return {_cell(r, COL_MESSAGE_ID).strip() for r in rows[1:]} - {""}
+    return {_cell(r, COL_MESSAGE_ID).strip() for r in _without_stubs(rows[1:])} - {""}
 
 
 def processed_request_tx_ids() -> set[str]:
@@ -859,7 +1016,7 @@ def build_plan(ctx: NativeContext) -> Plan:
     all_rows = _chat_rows()
     chat_row, chat = _chat_lookup(all_rows, update_id)
     if not chat:
-        return Plan(reason="no Telegram Chat Logs row for this update id")
+        return Plan(reason=NO_CHAT_ROW_REASON)
 
     # Secondary guard (belt-and-braces): transport id already on the SunMint tab.
     message_id = _cell(chat, 3)
@@ -941,12 +1098,44 @@ def handle(ctx: NativeContext) -> Plan:
             logger.info("shadow: would append %d SunMint row(s)", len(plan.rows))
         return plan
     if not plan.rows:
+        if plan.reason == NO_CHAT_ROW_REASON:
+            # GAS re-reads Telegram Chat Logs on EVERY trigger, so an intake row
+            # that has not landed yet is simply picked up on the next one. We have
+            # already claimed, and the Apps Script cron skips our stub forever --
+            # so returning here would strand the event. Raise: the runner releases
+            # the claim and GAS takes it.
+            raise RuntimeError(
+                f"{plan.reason} -- releasing the claim so the Apps Script cron retries it"
+            )
         logger.info("tree_planting: nothing to write (%s)", plan.reason)
+        if ctx.intake is not None:
+            # Nothing was written (e.g. "message id already processed"), but the claim
+            # stub was -- carrying this event's txid. Left behind it is a second
+            # non-INVALID row for an already-recorded tree, which trips
+            # tplResolveSunmintRowIndex_'s ambiguity guard and locks the tree out of
+            # linking. Hand it back; the cron's own dedupe then skips it as today.
+            release(ctx.intake)
         return plan
 
-    for planned in plan.rows:
-        sheets.append_row(OPS_SHEET_ID, f"{_q(SUNMINT_TAB)}!A:W", planned["values"])
-        sunmint_row = _last_data_row(_rows(OPS_SHEET_ID, SUNMINT_TAB))
+    stub_row = _stub_row(plan.update_id) if ctx.intake else None
+    for position, planned in enumerate(plan.rows):
+        if position == 0 and stub_row is not None:
+            # Complete the claim IN PLACE. The stub already carries this tree's
+            # txid; appending beside it would leave two non-INVALID rows sharing
+            # that txid and lock the tree out of its QR bag for good.
+            sheets.batch_update(
+                OPS_SHEET_ID,
+                [
+                    {
+                        "range": f"{_q(SUNMINT_TAB)}!A{stub_row}:W{stub_row}",
+                        "values": [planned["values"]],
+                    }
+                ],
+            )
+            sunmint_row = stub_row
+        else:
+            sheets.append_row(OPS_SHEET_ID, f"{_q(SUNMINT_TAB)}!A:W", planned["values"])
+            sunmint_row = _last_data_row(_rows(OPS_SHEET_ID, SUNMINT_TAB))
         # J is blank when unresolved, so fall back to the sentinel the
         # settlement guard expects ("no verified contributor name").
         contributor_name = _cell(planned["values"], COL_CONTRIBUTOR_NAME) or UNKNOWN
@@ -958,8 +1147,6 @@ def handle(ctx: NativeContext) -> Plan:
                 is_cfr_origin(_cell(planned["values"], COL_CONTRIBUTION)),
             )
         notify(planned["values"], sunmint_row)
-        if ctx.intake:
-            _complete(ctx.intake, plan.chat_row, sunmint_row, planned["values"][COL_STATUS])
 
     # The SECOND Apps Script target. Additive -- the SunMint rows above already
     # landed, and a CFR failure must not undo them or fail the request.
@@ -968,7 +1155,14 @@ def handle(ctx: NativeContext) -> Plan:
             _chat_lookup(_chat_rows(), plan.update_id)[1], parse(ctx.text or ""), plan.update_id
         )
     except Exception:
+        # GAS would have written the CFR row, and it never will now -- our claim
+        # stub carries that tab's two belts. Hand the CFR target back to its cron
+        # rather than leave the event claimed and unmirrored.
         logger.exception("cfr mirror failed after the SunMint row was written")
+        try:
+            release_cfr(plan.update_id)
+        except Exception:
+            logger.exception("cfr claim stub release failed after a mirror error")
 
     # LAST, best-effort: we just appended, so nudge sunmint's tree index so the
     # tree reaches trees/index.geojson in minutes, not at the 06:00 UTC cron.
