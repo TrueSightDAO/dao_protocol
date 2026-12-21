@@ -1357,3 +1357,16 @@ def test_a_refused_tree_index_ping_does_not_fail_the_handled_submission(fake, mo
     plan = tp.handle(_ctx())
     assert len(plan.rows) == 1
     assert len(fake.sunmint) == 2
+
+
+def test_release_after_completion_does_not_hand_a_written_tree_back_to_the_cron(fake):
+    """A failure AFTER handle() completed the row in place (e.g. reconcile raising)
+    makes the runner call release(). Blanking the belts then would let the cron
+    write the same tree a second time, so release must leave a completed row alone."""
+    tp.claim(META)
+    row = fake.sunmint[-1]
+    row[tp.COL_STATUS] = tp.STATUS_NEW  # what handle() writes when it completes the stub
+    before = list(row)
+    tp.release(META)
+    assert fake.sunmint[-1] == before
+    assert not any("SunMint" in str(u) for u in fake.updates)

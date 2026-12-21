@@ -602,6 +602,18 @@ def release(meta: IntakeMeta) -> None:
     row = _stub_row(meta.update_id)
     if row is None:
         return
+    status = (sheets.get_values(OPS_SHEET_ID, f"{_q(SUNMINT_TAB)}!M{row}:M{row}") or [[""]])[0]
+    if (status[0] if status else "").strip() != CLAIMED_BY:
+        # handle() already completed this row in place (M is NEW/INVALID now). Blanking
+        # its belts would hand a WRITTEN tree back to the cron, which would then write
+        # it a second time (a duplicate tree plus a second reconcile booking). Leave it.
+        logger.error(
+            "tree_planting: release after completion for %s (row %s) -- not releasing; "
+            "check the reconcile booking for that row by hand",
+            meta.update_id,
+            row,
+        )
+        return
     sheets.batch_update(
         OPS_SHEET_ID,
         [
