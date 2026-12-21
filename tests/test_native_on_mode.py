@@ -194,3 +194,23 @@ def test_natively_handled_ignores_unknown_flows_and_odd_results():
     assert dispatch._natively_handled(None) == set()
     ghost = runner.RunResult("not_registered", runner.MODE_ON, runner.SUCCEEDED)
     assert dispatch._natively_handled([ghost, object()]) == set()
+
+
+def test_a_claimed_duplicate_releases_its_claim(monkeypatch):
+    """A resubmission is DUPLICATE (nothing written), but its claim marker WAS written.
+    Left behind it duplicates the original's marker, so the runner hands it back."""
+    rel = Recorder()
+    _qr_spec(handler=RecordingHandler(), seen=lambda text: True, claim=Recorder(), release=rel)
+    monkeypatch.setenv("DAO_PROTOCOL_NATIVE_QR_CODE_UPDATE", "on")
+    [res] = runner.run_for_event(QR_TEXT, intake=META, claimed=("qr_code_update",))
+    assert res.status == runner.DUPLICATE
+    assert rel.calls == [META]
+
+
+def test_an_unclaimed_duplicate_releases_nothing(monkeypatch):
+    rel = Recorder()
+    _qr_spec(handler=RecordingHandler(), seen=lambda text: True, release=rel)
+    monkeypatch.setenv("DAO_PROTOCOL_NATIVE_QR_CODE_UPDATE", "shadow")
+    [res] = runner.run_for_event(QR_TEXT, intake=META, claimed=())
+    assert res.status == runner.DUPLICATE
+    assert rel.calls == []
