@@ -184,7 +184,15 @@ def run_for_event(
             results.append(RunResult(spec.name, mode, DEFERRED))
             continue
         try:
-            results.append(_run_one(spec, text, mode, intake))
+            result = _run_one(spec, text, mode, intake)
+            results.append(result)
+            if result.status == DUPLICATE and spec.name in claimed and intake is not None:
+                # The submission was already recorded, so nothing was written -- but the
+                # claim marker WAS. Left behind it is a second marker for an event that
+                # already has a real row (for tree planting, a stub sharing the tree's
+                # txid, which locks the tree out of linking). Hand it back: the cron's
+                # own dedupe then skips the duplicate exactly as it does today.
+                _release(spec, intake)
         except Exception as exc:
             report(exc, spec.name)
             results.append(RunResult(spec.name, mode, FAILED, error=exc))
