@@ -30,6 +30,7 @@ from ..crypto import blind_index, verify
 from ..services import github_upload
 from ..sheets import contributors_digital_signatures as sigs
 from ..native import intake as native_intake
+from ..native import locks as native_locks
 from ..native.base import IntakeMeta
 from ..sheets import telegram_raw_log
 from ..sheets import base as sheets_base
@@ -679,38 +680,45 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
     # KAN-280: an `on` native flow claims the submission BEFORE the intake row
     # exists, so the Apps Script cron (still enabled as the backstop) never sees
     # the row without the flow's dedupe marker. No `on` flow -> nothing changes.
-    intake_meta = None
-    claimed: tuple = ()
-    id_kwargs: dict = {}
-    if signature_verification == "success" and native_intake.flows_to_claim(text or ""):
-        update_id, pre_message_id = telegram_raw_log.new_ids()
-        intake_meta = IntakeMeta(text=text or "", update_id=update_id, message_id=pre_message_id)
-        claimed = native_intake.claim(intake_meta)
-        id_kwargs = {"update_id": update_id, "message_id": pre_message_id}
-    try:
-        message_id = telegram_raw_log.add_record(
-            text or "[No Text Provided]",
-            signature_verification=signature_verification,
-            governor_authority=governor_authority,
-            is_sentinel=is_sentinel,
-            **id_kwargs)
-        email_registration.mark_stage(stages, "chatlog_append")
-    except telegram_raw_log.AppendFailure as exc:
-        if intake_meta is not None:
-            native_intake.release(intake_meta, claimed)
-        # The intake row could NOT be appended and was verified absent on read-back.
-        # Never report success for a submission we did not persist (that was the
-        # 2026-09-18 "silent intake drop": 200 OK, no row, no log). 503 is retryable
-        # AND retry-safe here -- the row is confirmed absent, so a client retry with
-        # the same signature cannot duplicate it (see telegram_raw_log._row_present).
-        logger.error("submit_contribution: intake append failed, returning 503: %s", exc)
-        return JSONResponse(
-            {"status": "error",
-             "error": "intake_append_failed",
-             "signature_verification": signature_verification,
-             "detail": "The submission could not be written to the intake ledger. "
-                       "Nothing was recorded. Safe to retry."},
-            status_code=503, headers=_ACAO)
+    # KAN-285: this route is the only Edgar writer of Telegram Chat Logs, and the
+    # native flows' claims dedupe on a chat-log row number they must PREDICT before
+    # the intake row exists. So the whole per-submission critical section -- new_ids,
+    # claim, intake append -- runs under one per-spreadsheet flock, for EVERY
+    # submission (not just claiming ones): an unclaimed event appending in between
+    # would otherwise take the row another flow just predicted. One flock per intake.
+    with native_locks.spreadsheet_lock(telegram_raw_log.SPREADSHEET_ID):
+        intake_meta = None
+        claimed: tuple = ()
+        id_kwargs: dict = {}
+        if signature_verification == "success" and native_intake.flows_to_claim(text or ""):
+            update_id, pre_message_id = telegram_raw_log.new_ids()
+            intake_meta = IntakeMeta(text=text or "", update_id=update_id, message_id=pre_message_id)
+            claimed = native_intake.claim(intake_meta)
+            id_kwargs = {"update_id": update_id, "message_id": pre_message_id}
+        try:
+            message_id = telegram_raw_log.add_record(
+                text or "[No Text Provided]",
+                signature_verification=signature_verification,
+                governor_authority=governor_authority,
+                is_sentinel=is_sentinel,
+                **id_kwargs)
+            email_registration.mark_stage(stages, "chatlog_append")
+        except telegram_raw_log.AppendFailure as exc:
+            if intake_meta is not None:
+                native_intake.release(intake_meta, claimed)
+            # The intake row could NOT be appended and was verified absent on read-back.
+            # Never report success for a submission we did not persist (that was the
+            # 2026-09-18 "silent intake drop": 200 OK, no row, no log). 503 is retryable
+            # AND retry-safe here -- the row is confirmed absent, so a client retry with
+            # the same signature cannot duplicate it (see telegram_raw_log._row_present).
+            logger.error("submit_contribution: intake append failed, returning 503: %s", exc)
+            return JSONResponse(
+                {"status": "error",
+                 "error": "intake_append_failed",
+                 "signature_verification": signature_verification,
+                 "detail": "The submission could not be written to the intake ledger. "
+                           "Nothing was recorded. Safe to retry."},
+                status_code=503, headers=_ACAO)
 
     # --- public attestation ledger emit (A4; non-fatal, cron reconciles) ---
     if signature_verification == "success" and verification_result and message_id:
