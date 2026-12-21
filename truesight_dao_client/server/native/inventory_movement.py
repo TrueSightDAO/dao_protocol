@@ -85,6 +85,7 @@ class InventoryReport:
     qr_code: str | None = None
     quantity: float = 0.0
     currency: str = ""
+    ledger_prefix: str | None = None
     error: str = ""
 
 
@@ -131,6 +132,9 @@ def parse(report_text: str | None, qr_currency: str | None = None) -> InventoryR
     )
     # The QR code's own currency wins over the typed Inventory Item.
     report.currency = qr_currency or report.item
+    prefix_match = _LEDGER_PREFIX_RE.match(report.currency)
+    if prefix_match:
+        report.ledger_prefix = prefix_match.group(1).strip()
     if not report.currency:
         report.error = "Invalid report format: Missing inventory item or QR code"
         return report
@@ -187,8 +191,88 @@ def _chat_cell(row: list, index: int) -> object:
     return row[index] if index < len(row) and row[index] is not None else ""
 
 
-def build_movement_row(chat_row: list, report: InventoryReport) -> list:
-    """The script's ``newRow``: cols A-G copied from the chat log, H-N from the event."""
+MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
+SHIPMENT_TAB = "Shipment Ledger Listing"
+RESOLVED_URL_COL = 27
+
+# --- ledger routing (port of the currencySource block in processInventoryReport) ---
+
+# JS: currency.match(/^\[([^\]]+)\]\s*(.+)$/) -- an explicit [AGL13] prefix.
+_LEDGER_PREFIX_RE = re.compile(r"^\[([^\]]+)\]\s*(.+)$")
+# JS: /\b(?:agl|sef|pp)[\s\-]*(\d+)\b/gi -- a ledger named inline in the item text.
+_LEDGER_TOKEN_RE = re.compile(r"\b(?:agl|sef|pp)[\s\-]*(\d+)\b", re.IGNORECASE)
+# JS: /^(?:agl|sef|pp)[\s\-]*(\d+)$/i -- how a catalog row's name is normalised.
+_LEDGER_NAME_RE = re.compile(r"^(?:agl|sef|pp)[\s\-]*(\d+)$", re.IGNORECASE)
+OFFCHAIN_URL = f"https://docs.google.com/spreadsheets/d/{MAIN_LEDGER_ID}/edit"
+OFFCHAIN_NAME = "offchain"
+
+
+@dataclass
+class LedgerResolution:
+    """Where a movement's money is booked -- cols L and M of the Inventory Movement row."""
+
+    ledger_name: str = ""
+    ledger_url: str = ""
+    reason: str = ""
+    error: str = ""
+
+
+def _offchain(reason: str) -> LedgerResolution:
+    return LedgerResolution(ledger_name=OFFCHAIN_NAME, ledger_url=OFFCHAIN_URL, reason=reason)
+
+
+def ledger_catalog() -> list[list]:
+    """The getLedgerConfigsFromWix() stand-in: Shipment Ledger Listing (name, resolved URL)."""
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(SHIPMENT_TAB)}!A2:AB") or []
+    return [[_cell(row, 0), _cell(row, RESOLVED_URL_COL)] for row in rows if _cell(row, 0)]
+
+
+def resolve_ledger(
+    currency: str, catalog: list, ledger_prefix: str | None = None
+) -> LedgerResolution:
+    """Port of the currencySource selection -- [LEDGER] prefix, then the routing guard.
+
+    Pure: the catalog is passed in, so every branch is testable without Sheets.
+    """
+    if ledger_prefix:
+        wanted = ledger_prefix.strip()
+        for row in catalog or []:
+            name = str(_cell(row, 0)).strip()
+            if name == wanted or name.lower() == wanted.lower():
+                url = str(_cell(row, 1)).strip()
+                if url:
+                    return LedgerResolution(ledger_name=name, ledger_url=url)
+                break
+        return _offchain(f"ledger {wanted} not in the catalog")
+
+    found = ["agl" + digits for digits in _LEDGER_TOKEN_RE.findall(str(currency or ""))]
+    if not found:
+        return _offchain("no ledger named")
+    by_id: dict[str, list] = {}
+    for row in catalog or []:
+        match = _LEDGER_NAME_RE.match(str(_cell(row, 0)).lower().strip())
+        if match and "agl" + match.group(1) in found:
+            by_id[str(_cell(row, 0)).lower().strip()] = row
+    if not by_id:
+        return _offchain("ledger not in the catalog")
+    if len(by_id) > 1:
+        return LedgerResolution(
+            error="ambiguous: names multiple ledgers ("
+            + ", ".join(by_id)
+            + ") without a [LEDGER] prefix"
+        )
+    row = next(iter(by_id.values()))
+    name = str(_cell(row, 0)).strip()
+    if name.lower() == "agl4":
+        return _offchain("agl4 is booked offchain")
+    url = str(_cell(row, 1)).strip()
+    if not url:
+        return LedgerResolution(error=f"ledger {name} named but no ledger_url configured")
+    return LedgerResolution(ledger_name=name, ledger_url=url)
+
+
+def build_movement_row(chat_row: list, report: InventoryReport, ledger: LedgerResolution) -> list:
+    """The script's newRow: cols A-G copied from the chat log, H-N from the event."""
     return [
         _chat_cell(chat_row, CHAT_UPDATE_ID),  # A Telegram Update ID
         _chat_cell(chat_row, CHAT_ROOM_ID),  # B Telegram Chatroom ID
@@ -201,8 +285,8 @@ def build_movement_row(chat_row: list, report: InventoryReport) -> list:
         report.recipient_name,  # I Recipient Name
         report.currency,  # J Currency
         report.quantity,  # K Amount
-        "",  # L ledger name  -- slice 2 (ledger resolution)
-        "",  # M ledger url   -- slice 2 (ledger resolution)
+        ledger.ledger_name,  # L ledger name
+        ledger.ledger_url,  # M ledger url
         STATUS_NEW,  # N Status
     ]
 
@@ -252,11 +336,15 @@ def handle(ctx: NativeContext) -> Plan:
     if report.error:
         plan.outcome = f"skipped: {report.error}"
         return plan
+    ledger = resolve_ledger(report.currency, ledger_catalog(), report.ledger_prefix)
+    if ledger.error:
+        plan.outcome = f"skipped: routing guard: {ledger.error}"
+        return plan
     movement_row_number = _movement_row_for(ctx.intake.update_id)
     if movement_row_number is None:
         plan.outcome = "skipped: claim row vanished"
         return plan
-    row = build_movement_row(chat_row, report)
+    row = build_movement_row(chat_row, report, ledger)
     plan.movement_row = movement_row_number
     plan.cells = {
         f"{'ABCDEFGHIJKLMN'[i]}{movement_row_number}": value for i, value in enumerate(row)
@@ -300,14 +388,11 @@ SPEC = register(
 
 OFFCHAIN_SHEET_NAME = "offchain transactions"
 AGL_SHEET_NAME = "Transactions"
-MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 OFFCHAIN_LEDGER = "offchain"
-SHIPMENT_TAB = "Shipment Ledger Listing"
 ASSET_MARKER = "Assets"
 
 # Shipment Ledger Listing, 0-based: col L = unresolved URL, col AB = resolved URL.
 LEDGER_URL_COL = 11
-RESOLVED_URL_COL = 27
 
 # Inventory Movement cols, 0-based.
 MOV_UPDATE_ID = 0

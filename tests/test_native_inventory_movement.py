@@ -51,18 +51,47 @@ def chat_row(update_id=UPDATE_ID, message_id=MESSAGE_ID, contribution=MESSAGE, s
     return row
 
 
+AGL13_URL = "https://docs.google.com/spreadsheets/d/AGL13_ID/edit"
+AGL4_URL = "https://docs.google.com/spreadsheets/d/AGL4_ID/edit"
+
+
+def shipment_row(name, url):
+    row = [""] * 28
+    row[0], row[11], row[27] = name, url, url
+    return row
+
+
+MAIN_URL = "https://docs.google.com/spreadsheets/d/MAIN_ID/edit"
+
+
+def catalog():
+    """ledger_catalog()'s output shape: [ledger_name, resolved_url] pairs."""
+    return [["AGL13", AGL13_URL], ["AGL4", AGL4_URL], ["MAIN", MAIN_URL]]
+
+
+def shipment_rows():
+    return [
+        shipment_row("AGL13", AGL13_URL),
+        shipment_row("AGL4", AGL4_URL),
+        shipment_row("MAIN", "https://docs.google.com/spreadsheets/d/MAIN_ID/edit"),
+    ]
+
+
 class FakeSheets:
     """In-memory stand-in for sheets.base with the calls the flow uses."""
 
-    def __init__(self, inventory=None, chat=None):
+    def __init__(self, inventory=None, chat=None, shipment=None):
         self.inventory = [list(INVENTORY_HEADERS)] + list(inventory or [])
         self.chat = list(chat if chat is not None else [chat_row()])
+        self.shipment = [list(row) for row in shipment] if shipment is not None else shipment_rows()
         self.appends: list = []
         self.updates: list = []
 
     quoted_prefix = staticmethod(lambda tab: f"'{tab}'")
 
     def get_values(self, sid, rng):
+        if sid == im.MAIN_LEDGER_ID and "Shipment Ledger Listing" in rng:
+            return self.shipment
         assert sid == im.OPS_SHEET_ID, sid
         if "Inventory Movement" in rng:
             return [[row[0] if row else ""] for row in self.inventory]
@@ -221,8 +250,8 @@ def test_on_mode_completes_the_claim_row_with_the_exact_new_row(fake):
         "Gary Teh",
         "Ceremonial Cacao",
         3.0,
-        "",
-        "",
+        im.OFFCHAIN_NAME,
+        im.OFFCHAIN_URL,
         "NEW",
     ]
     assert plan.cells["A2"] == UPDATE_ID and plan.cells["N2"] == "NEW"
@@ -608,3 +637,115 @@ def test_an_empty_inventory_tab_settles_nothing(p2):
     book = p2()
     assert settle() == []
     assert book.updates == []
+
+
+# --- cols L/M: currencySource selection (resolve_ledger) -----------------------
+
+
+def test_ledger_prefix_routes_to_that_ledger():
+    got = im.resolve_ledger("[AGL13] Cacao Nibs", catalog(), "AGL13")
+    assert got.error == "" and got.ledger_name == "AGL13" and got.ledger_url == AGL13_URL
+
+
+def test_ledger_prefix_match_is_case_insensitive():
+    got = im.resolve_ledger("[agl13] Cacao Nibs", catalog(), "agl13")
+    assert got.ledger_name == "AGL13" and got.ledger_url == AGL13_URL
+
+
+def test_ledger_prefix_unknown_ledger_falls_back_to_offchain():
+    got = im.resolve_ledger("[AGL99] Cacao", catalog(), "AGL99")
+    assert got.ledger_name == im.OFFCHAIN_NAME and got.ledger_url == im.OFFCHAIN_URL
+    assert "not in the catalog" in got.reason
+
+
+def test_ledger_prefix_with_empty_url_falls_back_to_offchain():
+    catalog_ = [["AGL13", ""]]
+    got = im.resolve_ledger("[AGL13] Cacao", catalog_, "AGL13")
+    assert got.ledger_name == im.OFFCHAIN_NAME and "not in the catalog" in got.reason
+
+
+def test_ledger_prefix_with_no_catalog_falls_back_to_offchain():
+    got = im.resolve_ledger("[AGL13] Cacao", None, "AGL13")
+    assert got.ledger_name == im.OFFCHAIN_NAME
+
+
+def test_unprefixed_currency_that_names_a_ledger_is_routed():
+    got = im.resolve_ledger("Cacao Nibs (Kilograms) Santos 20260213 - AGL13", catalog())
+    assert got.error == "" and got.ledger_name == "AGL13" and got.ledger_url == AGL13_URL
+
+
+def test_agl4_keeps_its_explicit_offchain_rule():
+    got = im.resolve_ledger("Cacao - AGL4", catalog())
+    assert got.ledger_name == im.OFFCHAIN_NAME and "agl4" in got.reason
+
+
+def test_two_ledgers_named_without_a_prefix_is_an_error():
+    got = im.resolve_ledger("Cacao AGL13 and AGL4", catalog())
+    assert got.error.startswith("ambiguous: names multiple ledgers (")
+    assert "agl13" in got.error and "agl4" in got.error
+
+
+def test_ledger_token_absent_from_the_catalog_falls_back_to_offchain():
+    got = im.resolve_ledger("Cacao - AGL99", catalog())
+    assert got.ledger_name == im.OFFCHAIN_NAME and "not in the catalog" in got.reason
+
+
+def test_currency_naming_no_ledger_defaults_to_offchain():
+    got = im.resolve_ledger("Ceremonial Cacao", catalog())
+    assert got.ledger_name == im.OFFCHAIN_NAME and got.reason == "no ledger named"
+
+
+def test_named_ledger_with_no_configured_url_is_an_error():
+    catalog_ = [["AGL13", ""], ["AGL4", AGL4_URL]]
+    got = im.resolve_ledger("Cacao - AGL13", catalog_)
+    assert got.error == "ledger AGL13 named but no ledger_url configured"
+
+
+def test_catalog_rows_that_name_no_ledger_are_ignored():
+    catalog_ = [["MAIN", ""], ["AGL13", AGL13_URL]]
+    got = im.resolve_ledger("Cacao - AGL13", catalog_)
+    assert got.ledger_name == "AGL13"
+
+
+def test_parse_keeps_the_ledger_prefix_from_the_inventory_item():
+    report = im.parse(MESSAGE.replace("Ceremonial Cacao", "[AGL13] Ceremonial Cacao"))
+    assert report.ledger_prefix == "AGL13"
+    assert report.currency == "[AGL13] Ceremonial Cacao"
+
+
+def test_qr_code_currency_wins_over_the_typed_inventory_item():
+    report = im.parse(MESSAGE, qr_currency="Cacao - AGL13")
+    assert report.currency == "Cacao - AGL13" and report.error == ""
+
+
+def test_handle_writes_the_resolved_ledger_into_cols_L_and_M(fake):
+    message = MESSAGE.replace("Ceremonial Cacao", "Cacao - AGL13")
+    im.claim(IntakeMeta(text=message, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    fake.chat[0] = chat_row(contribution=message)
+    plan = im.handle(ctx())
+    assert plan.outcome == "recorded"
+    assert fake.inventory[1][11] == "AGL13" and fake.inventory[1][12] == AGL13_URL
+
+
+def test_handle_records_offchain_in_cols_L_and_M(fake):
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    plan = im.handle(ctx())
+    assert plan.outcome == "recorded"
+    assert fake.inventory[1][11] == im.OFFCHAIN_NAME
+    assert fake.inventory[1][12] == im.OFFCHAIN_URL
+
+
+def test_ambiguous_ledger_is_skipped_rather_than_booked(fake):
+    message = MESSAGE.replace("Ceremonial Cacao", "Cacao AGL13 and AGL4")
+    im.claim(IntakeMeta(text=message, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    fake.chat[0] = chat_row(contribution=message)
+    plan = im.handle(ctx())
+    assert plan.outcome.startswith("skipped: routing guard: ambiguous")
+    assert fake.inventory[1][11] == "" and fake.inventory[1][12] == ""
+
+
+def test_ledger_catalog_reads_name_and_resolved_url(fake):
+    assert fake.shipment[0][0] == "AGL13"
+    catalog = im.ledger_catalog()
+    assert ["AGL13", AGL13_URL] in catalog
+    assert ["", ""] not in catalog
