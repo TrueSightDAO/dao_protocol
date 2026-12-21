@@ -85,6 +85,7 @@ class InventoryReport:
     qr_code: str | None = None
     quantity: float = 0.0
     currency: str = ""
+    original_currency: str = ""
     ledger_prefix: str | None = None
     error: str = ""
 
@@ -135,6 +136,8 @@ def parse(report_text: str | None, qr_currency: str | None = None) -> InventoryR
     prefix_match = _LEDGER_PREFIX_RE.match(report.currency)
     if prefix_match:
         report.ledger_prefix = prefix_match.group(1).strip()
+    # JS L1103: const originalCurrency = currency.replace(/^\[[^\]]+\]\s*/, '')
+    report.original_currency = _LEDGER_PREFIX_STRIP_RE.sub("", report.currency)
     if not report.currency:
         report.error = "Invalid report format: Missing inventory item or QR code"
         return report
@@ -199,6 +202,8 @@ RESOLVED_URL_COL = 27
 
 # JS: currency.match(/^\[([^\]]+)\]\s*(.+)$/) -- an explicit [AGL13] prefix.
 _LEDGER_PREFIX_RE = re.compile(r"^\[([^\]]+)\]\s*(.+)$")
+# JS: currency.replace(/^\[[^\]]+\]\s*/, '') -- what col J is written from.
+_LEDGER_PREFIX_STRIP_RE = re.compile(r"^\[[^\]]+\]\s*")
 # JS: /\b(?:agl|sef|pp)[\s\-]*(\d+)\b/gi -- a ledger named inline in the item text.
 _LEDGER_TOKEN_RE = re.compile(r"\b(?:agl|sef|pp)[\s\-]*(\d+)\b", re.IGNORECASE)
 # JS: /^(?:agl|sef|pp)[\s\-]*(\d+)$/i -- how a catalog row's name is normalised.
@@ -283,7 +288,7 @@ def build_movement_row(chat_row: list, report: InventoryReport, ledger: LedgerRe
         _chat_cell(chat_row, CHAT_STATUS_DATE),  # G Status Date
         report.manager_name,  # H Sender Name (authorized manager)
         report.recipient_name,  # I Recipient Name
-        report.currency,  # J Currency
+        report.original_currency,  # J Currency (JS originalCurrency: no [AGL#] prefix)
         report.quantity,  # K Amount
         ledger.ledger_name,  # L ledger name
         ledger.ledger_url,  # M ledger url

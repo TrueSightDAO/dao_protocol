@@ -783,3 +783,30 @@ def test_a_claim_stub_is_swept_once_the_real_row_lands(p2):
     plans = settle()
     assert [p.row for p in plans] == [3]
     assert book.stamps() == {"N3": "PROCESSED", "O3": "2,3"}
+
+
+def test_col_j_is_written_without_the_ledger_prefix():
+    """JS L1103/L1163: col J takes originalCurrency, i.e. currency minus the [AGL#] prefix."""
+    report = im.parse(
+        MESSAGE.replace("- Inventory Item: Ceremonial Cacao", "- Inventory Item: [AGL13] USD")
+    )
+    assert report.currency == "[AGL13] USD"
+    assert report.original_currency == "USD"
+    assert report.ledger_prefix == "AGL13"
+    row = im.build_movement_row(
+        chat_row(),
+        report,
+        im.LedgerResolution(
+            ledger_name="AGL13", ledger_url="https://docs.google.com/spreadsheets/d/x/edit"
+        ),
+    )
+    assert row[9] == "USD"
+
+
+def test_col_j_is_untouched_when_the_currency_carries_no_prefix():
+    """An inline ledger token is part of the item name, so col J keeps it whole."""
+    report = im.parse(
+        MESSAGE.replace("- Inventory Item: Ceremonial Cacao", "- Inventory Item: Cacao - AGL8")
+    )
+    assert report.original_currency == "Cacao - AGL8"
+    assert report.ledger_prefix is None
