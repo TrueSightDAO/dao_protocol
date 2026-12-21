@@ -1383,3 +1383,10 @@ def test_nothing_to_write_releases_the_claim_stub(fake):
     written = fake.cells(tp.SUNMINT_TAB)
     assert written["M2"] == tp.RELEASED_BY
     assert written["D2"] == "" and written["V2"] == ""
+
+
+def test_nothing_to_write_without_an_intake_releases_nothing(fake):
+    before = list(fake.updates)
+    plan = tp.handle(_ctx(text="not a planting event", intake=None))
+    assert not plan.rows
+    assert fake.updates == before
