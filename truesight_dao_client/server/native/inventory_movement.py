@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, register
@@ -150,6 +151,7 @@ class Plan:
     movement_row: int | None = None
     cells: dict[str, object] = field(default_factory=dict)
     outcome: str = ""
+    ledgers: list = field(default_factory=list)
 
 
 def _update_id_cell(update_id: str) -> object:
@@ -272,6 +274,7 @@ def handle(ctx: NativeContext) -> Plan:
         ],
     )
     logger.info("inventory_movement: recorded %s", plan.update_id)
+    plan.ledgers = settle_ledgers(datetime.now(timezone.utc))
     return plan
 
 
@@ -291,3 +294,172 @@ SPEC = register(
         replaces_actions=(GAS_ACTION,),
     )
 )
+
+
+# --- phase 2 (port of processInventoryMovementToLedgers) ----------------------
+
+OFFCHAIN_SHEET_NAME = "offchain transactions"
+AGL_SHEET_NAME = "Transactions"
+MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
+OFFCHAIN_LEDGER = "offchain"
+SHIPMENT_TAB = "Shipment Ledger Listing"
+ASSET_MARKER = "Assets"
+
+# Shipment Ledger Listing, 0-based: col L = unresolved URL, col AB = resolved URL.
+LEDGER_URL_COL = 11
+RESOLVED_URL_COL = 27
+
+# Inventory Movement cols, 0-based.
+MOV_UPDATE_ID = 0
+MOV_CONTRIBUTION = 5
+MOV_STATUS_DATE = 6
+MOV_SENDER = 7
+MOV_RECIPIENT = 8
+MOV_CURRENCY = 9
+MOV_AMOUNT = 10
+MOV_LEDGER_NAME = 11
+MOV_LEDGER_URL = 12
+MOV_STATUS = 13
+MOV_RECORD_ROWS = 14
+
+_SHEET_ID_IN_URL = re.compile(r"/d/([^/]+)")
+
+
+def _cell(row: list, idx: int) -> object:
+    return row[idx] if 0 <= idx < len(row) and row[idx] is not None else ""
+
+
+def spreadsheet_id_from_url(url: str) -> str:
+    """JS ``url.match(/\\/d\\/([^\\/]+)/)?.[1] || ''``."""
+    match = _SHEET_ID_IN_URL.search(url or "")
+    return match.group(1) if match else ""
+
+
+def resolve_ledger_url(url: str) -> str:
+    """Port of ``resolveRedirect``'s Shipment Ledger Listing lookup (col L -> col AB).
+
+    Deliberately does NOT port the HTTP-redirect fallback: the listing's col AB
+    already carries the resolved URL and production ``Inventory Movement`` rows
+    carry full ``docs.google.com`` URLs, so the sheet path is the one that fires.
+    """
+    target = (url or "").strip()
+    if not target:
+        return ""
+    if _SHEET_ID_IN_URL.search(target):
+        return target
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(SHIPMENT_TAB)}!A2:AB") or []
+    for row in rows:
+        if str(_cell(row, LEDGER_URL_COL)).strip() == target:
+            resolved = str(_cell(row, RESOLVED_URL_COL)).strip()
+            if resolved:
+                return resolved
+    return ""
+
+
+@dataclass
+class LedgerRow:
+    """One ``Inventory Movement`` row that phase 2 settled, or refused."""
+
+    row: int
+    update_id: str = ""
+    outcome: str = ""
+    spreadsheet_id: str = ""
+    sheet_name: str = ""
+    first: int = 0
+    rows: list = field(default_factory=list)
+    cells: dict[str, object] = field(default_factory=dict)
+
+
+def _refuse(row: int, update_id: str, message: str) -> LedgerRow:
+    """Mark col N ``ERROR: ...`` rather than leaving the row NEW (as the script does)."""
+    return LedgerRow(
+        row=row,
+        update_id=update_id,
+        outcome=f"error: {message}",
+        cells={f"N{row}": f"ERROR: {message}"},
+    )
+
+
+def _settle_row(row_number: int, row: list, now: datetime) -> LedgerRow:
+    """Decide the double-entry legs for one ``NEW`` row. Pure -- writes are _apply_ledger's."""
+    update_id = str(_cell(row, MOV_UPDATE_ID)).strip()
+    amount = _parse_float(str(_cell(row, MOV_AMOUNT)).strip())
+    recipient = str(_cell(row, MOV_RECIPIENT)).strip()
+    currency = str(_cell(row, MOV_CURRENCY)).strip()
+    if not update_id or not recipient or not currency or not amount > 0:
+        return LedgerRow(row=row_number, update_id=update_id, outcome="skipped: incomplete row")
+    ledger_name = str(_cell(row, MOV_LEDGER_NAME)).strip()
+    ledger_url = str(_cell(row, MOV_LEDGER_URL)).strip()
+    if ledger_name == OFFCHAIN_LEDGER:
+        spreadsheet_id, sheet_name = MAIN_LEDGER_ID, OFFCHAIN_SHEET_NAME
+    else:
+        resolved = resolve_ledger_url(ledger_url)
+        if ledger_url and not resolved:
+            return _refuse(row_number, update_id, "Could not resolve ledger URL")
+        spreadsheet_id, sheet_name = spreadsheet_id_from_url(resolved), AGL_SHEET_NAME
+    if not spreadsheet_id:
+        return _refuse(row_number, update_id, "Invalid ledger URL")
+
+    target_rows = sheets.get_values(spreadsheet_id, f"{_q(sheet_name)}!A1:A") or []
+    first = len(target_rows) + 1
+    marker = "" if ledger_name == OFFCHAIN_LEDGER else ASSET_MARKER
+    contribution = _cell(row, MOV_CONTRIBUTION)
+    status_date = _cell(row, MOV_STATUS_DATE)
+    double_entry = [
+        [status_date, contribution, _cell(row, MOV_SENDER), -amount, currency, marker],
+        [status_date, contribution, recipient, amount, currency, marker],
+    ]
+    written = f"{first},{first + 1}"
+    return LedgerRow(
+        row=row_number,
+        update_id=update_id,
+        outcome="recorded",
+        spreadsheet_id=spreadsheet_id,
+        sheet_name=sheet_name,
+        first=first,
+        rows=double_entry,
+        cells={f"N{row_number}": "PROCESSED", f"O{row_number}": written},
+    )
+
+
+def _apply_ledger(plan: LedgerRow) -> None:
+    """Write the legs to the target ledger, then stamp N/O on the Inventory Movement row."""
+    if plan.rows:
+        sheets.batch_update(
+            plan.spreadsheet_id,
+            [
+                {
+                    "range": f"{_q(plan.sheet_name)}!A{plan.first}:F{plan.first + 1}",
+                    "values": plan.rows,
+                }
+            ],
+        )
+    if plan.cells:
+        sheets.batch_update(
+            OPS_SHEET_ID,
+            [
+                {"range": f"{_q(INVENTORY_TAB)}!{a1}", "values": [[value]]}
+                for a1, value in plan.cells.items()
+            ],
+        )
+    if plan.outcome == "recorded":
+        logger.info(
+            "inventory_movement: settled %s into %s rows %s",
+            plan.update_id,
+            plan.sheet_name,
+            plan.cells.get(f"O{plan.row}"),
+        )
+
+
+def settle_ledgers(now: datetime, dry_run: bool = False) -> list[LedgerRow]:
+    """Port of ``processInventoryMovementToLedgers`` -- sweep every ``NEW`` row."""
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(INVENTORY_TAB)}!A1:O") or []
+    settled: list[LedgerRow] = []
+    for offset, row in enumerate(rows):
+        if str(_cell(row, MOV_STATUS)).strip() != STATUS_NEW:
+            continue
+        plan = _settle_row(offset + 1, row, now)
+        if not dry_run:
+            _apply_ledger(plan)
+        settled.append(plan)
+    return settled
