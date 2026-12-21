@@ -107,6 +107,19 @@ def _env(name: str) -> str:
     return os.environ.get(name, "")
 
 
+def _missing_key(name: str) -> bool:
+    """True when a GAS Script Property that this provider needs is absent.
+
+    In GAS an unset property evaluates to ``undefined``, so the outbound call still fires
+    with the literal string ``undefined`` in the URL / ``Authorization`` header, fails, and
+    the surrounding ``try/catch`` swallows it -- the observable result is therefore ``0``
+    (USDT balance) or ``[]`` (Wix ledger URLs), never an exception.  We short-circuit to
+    that exact value rather than spend an HTTP round-trip on a request that cannot
+    authenticate.
+    """
+    return not _env(name)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """``followRedirects: false`` -- surface the 3xx instead of chasing it."""
 
@@ -175,6 +188,8 @@ def get_usd_provisions_for_cash_out() -> float:
 
 
 def get_usdt_balance_in_vault() -> float:
+    if _missing_key("QUICKNODE_API_KEY"):
+        return 0.0  # GAS: unset Script Property -> UrlFetchApp throws -> catch -> 0
     body = json.dumps(
         {
             "jsonrpc": "2.0",
@@ -259,6 +274,8 @@ def resolve_redirect(url: str) -> str:
 
 
 def get_ledger_urls_from_wix() -> list:
+    if _missing_key("WIX_API_KEY"):
+        return []  # GAS: unset Script Property -> 401 -> catch -> []
     headers = {
         "Content-Type": "application/json",
         "Authorization": _env("WIX_API_KEY"),

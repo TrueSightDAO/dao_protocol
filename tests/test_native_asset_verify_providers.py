@@ -101,11 +101,13 @@ def test_usdt_balance_returns_zero_on_any_error(monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("rpc down")
 
+    monkeypatch.setenv("QUICKNODE_API_KEY", "qn-key")
     monkeypatch.setattr(pv, "http_request", boom)
     assert pv.get_usdt_balance_in_vault() == 0.0
 
 
 def test_usdt_balance_returns_zero_on_a_malformed_payload(monkeypatch):
+    monkeypatch.setenv("QUICKNODE_API_KEY", "qn-key")
     monkeypatch.setattr(pv, "http_request", lambda *_a, **_k: resp(text='{"error":1}'))
     assert pv.get_usdt_balance_in_vault() == 0.0
 
@@ -140,6 +142,7 @@ def test_ledger_urls_returns_empty_list_on_error(monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("wix down")
 
+    monkeypatch.setenv("WIX_API_KEY", "wix-key")
     monkeypatch.setattr(pv, "http_request", boom)
     assert pv.get_ledger_urls_from_wix() == []
 
@@ -427,3 +430,37 @@ def test_http_request_uses_the_default_opener_when_redirects_are_followed(monkey
 def test_no_redirect_handler_declines_to_chase(monkeypatch):
     """``followRedirects: false`` -- the 3xx is returned, not followed."""
     assert pv._NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://x") is None
+
+
+# --- unset Script Property: GAS falls back, so must we ---------------------------------
+
+
+def test_usdt_balance_returns_zero_when_quicknode_key_is_unset(monkeypatch):
+    monkeypatch.delenv("QUICKNODE_API_KEY", raising=False)
+    calls = []
+    monkeypatch.setattr(pv, "http_request", lambda *a, **k: calls.append(a) or resp(200, text="{}"))
+    assert pv.get_usdt_balance_in_vault() == 0.0
+    assert calls == [], "an unset key must not spend a doomed HTTP round-trip"
+
+
+def test_wix_ledger_urls_empty_when_wix_key_is_unset(monkeypatch):
+    monkeypatch.delenv("WIX_API_KEY", raising=False)
+    calls = []
+    monkeypatch.setattr(pv, "http_request", lambda *a, **k: calls.append(a) or resp(200, text="{}"))
+    assert pv.get_ledger_urls_from_wix() == []
+    assert calls == []
+
+
+def test_holdings_with_both_keys_unset_matches_gas_fallback(monkeypatch):
+    """off-chain + provisions are sheets-only (no key); USDT and AGL degrade to 0."""
+    monkeypatch.delenv("QUICKNODE_API_KEY", raising=False)
+    monkeypatch.delenv("WIX_API_KEY", raising=False)
+    monkeypatch.setattr(
+        pv.sheets,
+        "get_values",
+        lambda sid, rng, key_path=None: [[999.0]] if rng.endswith("!D1") else [[], ["x", 0, 0, 0]],
+    )
+    h = pv.load_holdings()
+    assert h.usdt_vault_usd == 0.0
+    assert h.agl_investments_usd == 0.0
+    assert h.off_chain_assets_usd == 999.0
