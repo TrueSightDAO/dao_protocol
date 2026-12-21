@@ -615,18 +615,16 @@ def claim(meta: IntakeMeta) -> None:
     """Publish the cron's dedupe key (col A = chat-log row number) before the intake row exists."""
     event = parse(meta.text)
     predicted = _next_chat_log_row()
-    row_number = predicted if _chat_log_row_is_empty(predicted) else ""
-    if not row_number:
-        logger.warning(
-            "tree_planting_link: chat-log row %s not empty -- claiming by update id only (%s)",
-            predicted,
-            meta.update_id,
+    if not _chat_log_row_is_empty(predicted):
+        raise RuntimeError(
+            f"tree_planting_link: chat-log row {predicted} is already occupied -- "
+            f"cannot publish a dedupe key the cron honours for {meta.update_id}"
         )
     sheets.append_row_raw(
         OPS_SHEET_ID,
         f"{_q(TRACKING_TAB)}!A:H",
         [
-            row_number,
+            predicted,
             meta.update_id,
             event.qr_code,
             event.sunmint_message_id or event.sunmint_txid or event.plot_id,
@@ -653,13 +651,38 @@ def release(meta: IntakeMeta) -> None:
     )
 
 
-def _complete_tracking(meta: IntakeMeta, plan: Plan) -> None:
+def _correct_claim_row(meta: IntakeMeta) -> int:
+    """Rewrite col A of the claim row with the REAL Telegram Chat Logs row number.
+
+    ``claim()`` can only publish a *predicted* row number -- the intake row does not
+    exist yet. By the time ``handle()`` runs the row does exist, and its number is what
+    the Apps Script cron's ``processedRowNumbers`` set actually matches on. So it is
+    corrected before any ledger leg is booked: while col A still holds the prediction
+    the cron could replay an event whose money has already moved.
+    """
     row = _tracking_row_for(meta.update_id)
     if row is None:
         raise RuntimeError(f"claim row for {meta.update_id} vanished")
     chat_row = _chat_log_row_for(meta.message_id)
+    if chat_row is None:
+        logger.warning(
+            "tree_planting_link: intake row for %s not found -- col A stays predicted",
+            meta.message_id,
+        )
+        return row
+    sheets.batch_update(
+        OPS_SHEET_ID,
+        [{"range": f"{_q(TRACKING_TAB)}!A{row}", "values": [[chat_row]]}],
+    )
+    return row
+
+
+def _complete_tracking(meta: IntakeMeta, plan: Plan) -> None:
+    """Finish the claim row (outcome, reason, tracking cells). Col A is written earlier."""
+    row = _tracking_row_for(meta.update_id)
+    if row is None:
+        raise RuntimeError(f"claim row for {meta.update_id} vanished")
     data = [
-        {"range": f"{_q(TRACKING_TAB)}!A{row}", "values": [[chat_row or ""]]},
         {"range": f"{_q(TRACKING_TAB)}!C{row}", "values": [[plan.qr_code]]},
         {"range": f"{_q(TRACKING_TAB)}!E{row}", "values": [[plan.outcome]]},
         {"range": f"{_q(TRACKING_TAB)}!F{row}", "values": [[plan.reason]]},
@@ -717,6 +740,8 @@ def handle(ctx: NativeContext) -> Plan:
     plan.description = ctx.text
     if ctx.dry_run:
         return plan
+    if ctx.intake is not None:
+        _correct_claim_row(ctx.intake)  # the cron's replay guard lands first
     if plan.legs and not _write_legs(plan):
         plan.reason = plan.reason or "Ledger fulfillment not booked - see log"
     if plan.sunmint_cells:

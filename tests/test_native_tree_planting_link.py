@@ -720,7 +720,8 @@ def test_claim_publishes_the_predicted_chat_log_row(fake):
     assert values[7] == tpl.CLAIMED_BY
 
 
-def test_claim_falls_back_when_the_predicted_row_was_taken(monkeypatch):
+def test_claim_raises_when_the_predicted_row_was_taken(monkeypatch):
+    """No blank-col-A fallback: a claim the cron cannot see is worse than no claim."""
     f = build()
     install(monkeypatch, f)
     real = f.get_values
@@ -734,10 +735,9 @@ def test_claim_falls_back_when_the_predicted_row_was_taken(monkeypatch):
         return out
 
     monkeypatch.setattr(tpl.sheets, "get_values", racing)
-    tpl.claim(meta(link_text(), update_id="9002"))
-    values = f.appends[-1][2]
-    assert values[0] == ""  # no row number is guessed when the row is not empty
-    assert values[1] == "9002"
+    with pytest.raises(RuntimeError):
+        tpl.claim(meta(link_text(), update_id="9002"))
+    assert f.appends == []  # nothing published -> the cron keeps the event
 
 
 def test_release_blanks_the_claim_row(fake):
@@ -753,7 +753,7 @@ def test_release_without_a_claim_row_is_a_no_op(fake):
     assert fake.updates == []
 
 
-def test_complete_tracking_writes_the_row_and_raises_when_it_vanished(fake):
+def test_complete_tracking_writes_outcome_and_reason_not_col_a(fake):
     with pytest.raises(RuntimeError):
         tpl._complete_tracking(meta(link_text(), update_id="missing"), tpl.Plan(qr_code=QR))
 
@@ -763,7 +763,7 @@ def test_complete_tracking_writes_the_row_and_raises_when_it_vanished(fake):
     plan.tracking["Written At"] = NOW  # an unknown key is logged, never written
     tpl._complete_tracking(meta(link_text(), update_id="9001"), plan)
     row = fake.tabs[(OPS, tpl.TRACKING_TAB)][1]
-    assert row[0] == 3  # resolved from meta.message_id
+    assert row[0] == ""  # col A belongs to _correct_claim_row, which runs first
     assert row[2] == QR and row[4] == "LINKED"
     assert row[6] == NOW and row[7] == "x"
 
@@ -904,3 +904,51 @@ def test_handle_on_records_every_refusal(fake):
     assert plan.outcome == "REJECTED"
     assert plan.refused == [plan.reason]
     assert "Missing QR Code" in plan.refused[0]
+
+
+# ------------------------------------------------- review fixes: col A + ordering
+def test_correct_claim_row_writes_the_real_chat_log_row(fake):
+    fake.tabs[(OPS, tpl.TRACKING_TAB)].append(mk(8, {0: "", 1: "9001", 7: tpl.CLAIMED_BY}))
+    fake.tabs[(OPS, tpl.CHAT_LOGS_TAB)].append(mk(6, {0: "9002", 3: "777"}))
+    assert tpl._correct_claim_row(meta(link_text(), update_id="9001")) == 2
+    assert fake.tabs[(OPS, tpl.TRACKING_TAB)][1][0] == 3
+    _, items = fake.updates[-1]
+    assert len(items) == 1 and items[0]["range"].endswith("!A2")
+
+
+def test_correct_claim_row_raises_when_the_claim_row_vanished(fake):
+    with pytest.raises(RuntimeError):
+        tpl._correct_claim_row(meta(link_text(), update_id="missing"))
+    assert fake.updates == []
+
+
+def test_correct_claim_row_leaves_col_a_when_the_intake_row_is_missing(fake):
+    fake.tabs[(OPS, tpl.TRACKING_TAB)].append(mk(8, {0: 3, 1: "9001", 7: tpl.CLAIMED_BY}))
+    assert tpl._correct_claim_row(meta(link_text(), update_id="9001")) == 2
+    assert fake.updates == []  # nothing guessed, nothing written
+
+
+def test_handle_on_corrects_col_a_before_booking_any_leg(monkeypatch):
+    """Col A is the crons' replay guard -- it must land before the money moves."""
+    f = build()
+    install(monkeypatch, f)
+    order: list[str] = []
+    real_batch, real_append = f.batch_update, f.append_row_raw
+
+    def batch(ss, items):
+        order.append("update:" + items[0]["range"].split("!")[0].strip("'"))
+        real_batch(ss, items)
+
+    def append(ss, rng, values):
+        order.append("append:" + rng.split("!")[0].strip("'"))
+        real_append(ss, rng, values)
+
+    monkeypatch.setattr(tpl.sheets, "batch_update", batch)
+    monkeypatch.setattr(tpl.sheets, "append_row_raw", append)
+    f.tabs[(OPS, tpl.TRACKING_TAB)].append(mk(8, {0: "", 1: "9001", 7: tpl.CLAIMED_BY}))
+    f.tabs[(OPS, tpl.CHAT_LOGS_TAB)].append(mk(6, {0: "9002", 3: "777"}))
+    text = link_text()
+    tpl.handle(ctx(text, dry_run=False, intake=meta(text)))
+    track = order.index("update:" + tpl.TRACKING_TAB)
+    legs = [i for i, e in enumerate(order) if e.startswith("append:")]
+    assert legs and track < legs[0]

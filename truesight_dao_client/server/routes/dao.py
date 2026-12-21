@@ -12,6 +12,7 @@ and email onboarding only run on a verified signature.
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
 import os
 import re
@@ -30,6 +31,7 @@ from ..crypto import blind_index, verify
 from ..services import github_upload
 from ..sheets import contributors_digital_signatures as sigs
 from ..native import intake as native_intake
+from ..native import locks as native_locks
 from ..native.base import IntakeMeta
 from ..sheets import telegram_raw_log
 from ..sheets import base as sheets_base
@@ -63,6 +65,7 @@ _SIGNATURE_REQUIRED_EVENTS = [
     "[INVENTORY MOVEMENT]",
 ]
 
+
 # Target Ledger values accepted for [DAO Inventory Expense Event]. Shipping,
 # supplies, and operational expenses are drawn from the offchain USD balance on
 # the main ledger. Managed ledgers that track their own expenses are derived
@@ -79,6 +82,7 @@ def _get_valid_expense_ledgers() -> set[str]:
     except Exception:
         pass
     return ledgers
+
 
 logger = logging.getLogger("dao_protocol.dao")
 
@@ -109,10 +113,14 @@ def _is_sentinel(contributor_name: str) -> bool:
     try:
         contact_prefix = sheets_base.quoted_prefix("Contributors contact information")
         col_a = sheets_base.get_values(
-            _OFFCHAIN_ID, f"{contact_prefix}!A5:A", key_path=sigs._key(),
+            _OFFCHAIN_ID,
+            f"{contact_prefix}!A5:A",
+            key_path=sigs._key(),
         )
         col_w = sheets_base.get_values(
-            _OFFCHAIN_ID, f"{contact_prefix}!W5:W", key_path=sigs._key(),
+            _OFFCHAIN_ID,
+            f"{contact_prefix}!W5:W",
+            key_path=sigs._key(),
         )
         for i, row in enumerate(col_a):
             if row and str(row[0]).strip().lower() == contributor_name.lower():
@@ -170,10 +178,14 @@ def _resolve_sentinel_auth(verification_result: dict | None) -> str:
         contact_prefix = sheets_base.quoted_prefix("Contributors contact information")
         # Column A (names) and column W (Is Sentinel, index 23)
         col_a = sheets_base.get_values(
-            _OFFCHAIN_ID, f"{contact_prefix}!A5:A", key_path=sigs._key(),
+            _OFFCHAIN_ID,
+            f"{contact_prefix}!A5:A",
+            key_path=sigs._key(),
         )
         col_w = sheets_base.get_values(
-            _OFFCHAIN_ID, f"{contact_prefix}!W5:W", key_path=sigs._key(),
+            _OFFCHAIN_ID,
+            f"{contact_prefix}!W5:W",
+            key_path=sigs._key(),
         )
         for i, row in enumerate(col_a):
             if row and str(row[0]).strip().lower() == name.lower():
@@ -186,9 +198,9 @@ def _resolve_sentinel_auth(verification_result: dict | None) -> str:
 
 
 def _has_signature_format(text: str) -> bool:
-    return ("--------" in text
-            and "My Digital Signature:" in text
-            and "Request Transaction ID:" in text)
+    return (
+        "--------" in text and "My Digital Signature:" in text and "Request Transaction ID:" in text
+    )
 
 
 def _extract_tx_sig(text: str) -> str | None:
@@ -240,8 +252,10 @@ def _delete_cache_file(hash_key: str) -> bool:
 
         entries = list_resp.json()
         targets = [
-            e for e in entries
-            if isinstance(e, dict) and (e.get("name", "").startswith(prefix) or e.get("name", "") == legacy)
+            e
+            for e in entries
+            if isinstance(e, dict)
+            and (e.get("name", "").startswith(prefix) or e.get("name", "") == legacy)
         ]
         if not targets:
             return True  # already processed / never cached
@@ -250,7 +264,8 @@ def _delete_cache_file(hash_key: str) -> bool:
         for e in targets:
             del_resp = requests.delete(
                 f"https://api.github.com/repos/{repo}/contents/{e['path']}",
-                headers=headers, timeout=15,
+                headers=headers,
+                timeout=15,
                 json={
                     "message": f"Review processed: delete cache {e['name']}",
                     "sha": e["sha"],
@@ -278,6 +293,7 @@ def _call_gas_review_webhook() -> bool:
         return False
 
     import time
+
     for attempt in range(3):
         try:
             resp = requests.get(url, params={"exec": "processApprovalRejections"}, timeout=30)
@@ -287,7 +303,7 @@ def _call_gas_review_webhook() -> bool:
         except requests.RequestException as exc:
             logger.warning("GAS webhook attempt %d failed: %s", attempt + 1, exc)
         if attempt < 2:
-            time.sleep(2 ** attempt)  # 1s, 2s
+            time.sleep(2**attempt)  # 1s, 2s
     return False
 
 
@@ -295,6 +311,7 @@ def _generate_transaction_id() -> str:
     """Generate a unique transaction ID for tracking review events."""
     from datetime import datetime, timezone
     import random
+
     ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     rand = random.randint(1000, 9999)
     return f"REV-{ts}-{rand}"
@@ -332,8 +349,9 @@ async def verify_signature(request: Request) -> JSONResponse:
             pass
     try:
         result = verify.verify(input_text)
-        return JSONResponse({"valid": bool(result.get("success")),
-                             "message": "Signature verification successful"})
+        return JSONResponse(
+            {"valid": bool(result.get("success")), "message": "Signature verification successful"}
+        )
     except verify.VerificationError as e:
         return JSONResponse({"valid": False, "error": str(e)}, status_code=422)
 
@@ -364,18 +382,30 @@ async def check_digital_signature(signature: str = "") -> JSONResponse:
         return JSONResponse({"registered": False, "error": str(e)}, status_code=500, headers=_ACAO)
     if record and record.get("status") == "ACTIVE":
         name = record.get("name") or ""
-        return JSONResponse({"registered": True,
-                             "contributor_name": name,
-                             "contributor_email": record.get("email") or "",
-                             "is_governor": _is_governor(name),
-                             "is_sentinel": _is_sentinel(name)}, headers=_ACAO)
+        return JSONResponse(
+            {
+                "registered": True,
+                "contributor_name": name,
+                "contributor_email": record.get("email") or "",
+                "is_governor": _is_governor(name),
+                "is_sentinel": _is_sentinel(name),
+            },
+            headers=_ACAO,
+        )
     if record and record.get("status") == "VERIFYING":
-        return JSONResponse({"registered": False,
-                             "pending_verification": True,
-                             "contributor_email": record.get("email") or ""}, headers=_ACAO)
-    return JSONResponse({"registered": False,
-                         "error": "No matching contributor digital signature"},
-                        status_code=404, headers=_ACAO)
+        return JSONResponse(
+            {
+                "registered": False,
+                "pending_verification": True,
+                "contributor_email": record.get("email") or "",
+            },
+            headers=_ACAO,
+        )
+    return JSONResponse(
+        {"registered": False, "error": "No matching contributor digital signature"},
+        status_code=404,
+        headers=_ACAO,
+    )
 
 
 _MY_TREES_TS_WINDOW_SECONDS = 300
@@ -420,9 +450,7 @@ async def my_trees_hash(request: Request) -> JSONResponse:
             form = await request.form()
             text = str(form.get("text") or "")
     except Exception:  # noqa: BLE001
-        return JSONResponse(
-            {"error": "invalid request body"}, status_code=400, headers=_ACAO
-        )
+        return JSONResponse({"error": "invalid request body"}, status_code=400, headers=_ACAO)
 
     text = text.strip()
     if not text:
@@ -445,9 +473,7 @@ async def my_trees_hash(request: Request) -> JSONResponse:
             headers=_ACAO,
         )
     if not result.get("success"):
-        return JSONResponse(
-            {"error": "invalid_signature"}, status_code=401, headers=_ACAO
-        )
+        return JSONResponse({"error": "invalid_signature"}, status_code=401, headers=_ACAO)
 
     payload = result.get("payload") or ""
     email_match = _MY_TREES_EMAIL_LINE.search(payload)
@@ -459,9 +485,7 @@ async def my_trees_hash(request: Request) -> JSONResponse:
         )
     requested_email = email_match.group(1).strip().lower()
     if not requested_email or "@" not in requested_email:
-        return JSONResponse(
-            {"error": "a valid email is required"}, status_code=400, headers=_ACAO
-        )
+        return JSONResponse({"error": "a valid email is required"}, status_code=400, headers=_ACAO)
 
     ts_match = _MY_TREES_TS_LINE.search(payload)
     if not ts_match:
@@ -525,13 +549,9 @@ async def my_trees_hash(request: Request) -> JSONResponse:
 
     token = blind_index.compute_owner_email_hash(requested_email, pepper)
     if not token:
-        return JSONResponse(
-            {"error": "a valid email is required"}, status_code=400, headers=_ACAO
-        )
+        return JSONResponse({"error": "a valid email is required"}, status_code=400, headers=_ACAO)
 
-    return JSONResponse(
-        {"token": token, "cache_path": f"trees/{token}.json"}, headers=_ACAO
-    )
+    return JSONResponse({"token": token, "cache_path": f"trees/{token}.json"}, headers=_ACAO)
 
 
 @router.post("/dao/submit_contribution")
@@ -554,10 +574,14 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
     # Client-side fixes regress silently (this is the second time -- #88).
     if not text or text == "[No Text Provided]":
         return JSONResponse(
-            {"error": "empty_body",
-             "detail": "Submission body is empty (no text field / [No Text "
-                       "Provided]). A signed event payload is required."},
-            status_code=400, headers=_ACAO)
+            {
+                "error": "empty_body",
+                "detail": "Submission body is empty (no text field / [No Text "
+                "Provided]). A signed event payload is required.",
+            },
+            status_code=400,
+            headers=_ACAO,
+        )
 
     # --- verify ---
     signature_verification = "not_attempted"
@@ -578,14 +602,19 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
     # A submission carrying a signed-report marker but no parseable signature
     # block was dropped in transit -- reject it instead of recording a real
     # event. Non-signed event types (e.g. email onboarding) are unaffected.
-    if (signature_verification == "no_signature_format"
-            and any(m in text for m in _SIGNATURE_REQUIRED_EVENTS)):
+    if signature_verification == "no_signature_format" and any(
+        m in text for m in _SIGNATURE_REQUIRED_EVENTS
+    ):
         return JSONResponse(
-            {"error": "missing_signature_format",
-             "detail": "No signature block found (-------- / My Digital "
-                       "Signature: / Request Transaction ID:). The event was "
-                       "not recorded."},
-            status_code=400, headers=_ACAO)
+            {
+                "error": "missing_signature_format",
+                "detail": "No signature block found (-------- / My Digital "
+                "Signature: / Request Transaction ID:). The event was "
+                "not recorded.",
+            },
+            status_code=400,
+            headers=_ACAO,
+        )
 
     # --- [QR CODE UPDATE EVENT] validation + KAN-239 ownership gate ---
     # Only run once the signature actually verified: an unverified payload has
@@ -614,9 +643,7 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                         else guardian_email
                     ),
                     name_label: (
-                        ""
-                        if not guardian_name or guardian_name.startswith("--")
-                        else guardian_name
+                        "" if not guardian_name or guardian_name.startswith("--") else guardian_name
                     ),
                 },
                 signer_email,
@@ -633,11 +660,14 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
         qr = _extract_field(text, "QR Code")
         if qr:
             from ..sheets import qr_code_sales
+
             if qr_code_sales.already_recorded(qr):
                 return JSONResponse(
-                    {"status": "error",
-                     "error": f"QR code {qr} already has a sales record in QR Code Sales. "
-                              f"To re-submit, delete the row from the QR Code Sales sheet first."},
+                    {
+                        "status": "error",
+                        "error": f"QR code {qr} already has a sales record in QR Code Sales. "
+                        f"To re-submit, delete the row from the QR Code Sales sheet first.",
+                    },
                     status_code=409,
                 )
 
@@ -647,9 +677,11 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
         if ledger not in _get_valid_expense_ledgers():
             valid = sorted(_get_valid_expense_ledgers())
             return JSONResponse(
-                {"status": "error",
-                 "error": f"Invalid Target Ledger '{ledger or '(empty)'}' for expense. "
-                           f"Accepted ledgers: {', '.join(valid)}."},
+                {
+                    "status": "error",
+                    "error": f"Invalid Target Ledger '{ledger or '(empty)'}' for expense. "
+                    f"Accepted ledgers: {', '.join(valid)}.",
+                },
                 status_code=422,
             )
 
@@ -661,12 +693,15 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                 entry = sigs.find_by_public_key(pk) if pk else None
                 name = entry.get("name", "") if entry else ""
                 if not _is_governor(name):
-                    return JSONResponse({
-                        "status": "error",
-                        "error": f"Only DAO governors may submit {gov_event}. "
-                                 f"Signer '{name or 'unknown'}' is not a registered governor.",
-                        "signature_verification": signature_verification,
-                    }, status_code=403)
+                    return JSONResponse(
+                        {
+                            "status": "error",
+                            "error": f"Only DAO governors may submit {gov_event}. "
+                            f"Signer '{name or 'unknown'}' is not a registered governor.",
+                            "signature_verification": signature_verification,
+                        },
+                        status_code=403,
+                    )
                 break
 
     # --- log to Telegram Chat Logs (synchronous; user-visible state, no-race rule) ---
@@ -682,40 +717,65 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
     intake_meta = None
     claimed: tuple = ()
     id_kwargs: dict = {}
-    if signature_verification == "success" and native_intake.flows_to_claim(text or ""):
-        update_id, pre_message_id = telegram_raw_log.new_ids()
-        intake_meta = IntakeMeta(text=text or "", update_id=update_id, message_id=pre_message_id)
-        claimed = native_intake.claim(intake_meta)
-        id_kwargs = {"update_id": update_id, "message_id": pre_message_id}
-    try:
-        message_id = telegram_raw_log.add_record(
-            text or "[No Text Provided]",
-            signature_verification=signature_verification,
-            governor_authority=governor_authority,
-            is_sentinel=is_sentinel,
-            **id_kwargs)
-        email_registration.mark_stage(stages, "chatlog_append")
-    except telegram_raw_log.AppendFailure as exc:
-        if intake_meta is not None:
-            native_intake.release(intake_meta, claimed)
-        # The intake row could NOT be appended and was verified absent on read-back.
-        # Never report success for a submission we did not persist (that was the
-        # 2026-09-18 "silent intake drop": 200 OK, no row, no log). 503 is retryable
-        # AND retry-safe here -- the row is confirmed absent, so a client retry with
-        # the same signature cannot duplicate it (see telegram_raw_log._row_present).
-        logger.error("submit_contribution: intake append failed, returning 503: %s", exc)
-        return JSONResponse(
-            {"status": "error",
-             "error": "intake_append_failed",
-             "signature_verification": signature_verification,
-             "detail": "The submission could not be written to the intake ledger. "
-                       "Nothing was recorded. Safe to retry."},
-            status_code=503, headers=_ACAO)
+    # KAN-285: an `on` native flow claims the submission BEFORE the intake row exists by
+    # publishing a *predicted* chat-log row number as the crons' dedupe key. The
+    # prediction, the marker append and the intake append are therefore ONE critical
+    # section: a row appended in between by another submission would leave the marker
+    # pointing at a row that is not ours and the Apps Script cron would process the
+    # event a second time. Telegram Chat Logs and the flows' tracking tabs live on the
+    # same spreadsheet, so one per-spreadsheet lock covers both legs. No `on` flow -> no
+    # lock, and nothing here changes for the other events.
+    claim_needed = signature_verification == "success" and bool(
+        native_intake.flows_to_claim(text or "")
+    )
+    lock = (
+        native_locks.spreadsheet_lock(telegram_raw_log.SPREADSHEET_ID)
+        if claim_needed
+        else contextlib.nullcontext()
+    )
+    with lock:
+        if claim_needed:
+            update_id, pre_message_id = telegram_raw_log.new_ids()
+            intake_meta = IntakeMeta(
+                text=text or "", update_id=update_id, message_id=pre_message_id
+            )
+            claimed = native_intake.claim(intake_meta)
+            id_kwargs = {"update_id": update_id, "message_id": pre_message_id}
+        try:
+            message_id = telegram_raw_log.add_record(
+                text or "[No Text Provided]",
+                signature_verification=signature_verification,
+                governor_authority=governor_authority,
+                is_sentinel=is_sentinel,
+                **id_kwargs,
+            )
+            email_registration.mark_stage(stages, "chatlog_append")
+        except telegram_raw_log.AppendFailure as exc:
+            if intake_meta is not None:
+                native_intake.release(intake_meta, claimed)
+            # The intake row could NOT be appended and was verified absent on read-back.
+            # Never report success for a submission we did not persist (that was the
+            # 2026-09-18 "silent intake drop": 200 OK, no row, no log). 503 is retryable
+            # AND retry-safe here -- the row is confirmed absent, so a client retry with
+            # the same signature cannot duplicate it (see telegram_raw_log._row_present).
+            logger.error("submit_contribution: intake append failed, returning 503: %s", exc)
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "error": "intake_append_failed",
+                    "signature_verification": signature_verification,
+                    "detail": "The submission could not be written to the intake ledger. "
+                    "Nothing was recorded. Safe to retry.",
+                },
+                status_code=503,
+                headers=_ACAO,
+            )
 
     # --- public attestation ledger emit (A4; non-fatal, cron reconciles) ---
     if signature_verification == "success" and verification_result and message_id:
         try:
             from ..services import ledger_emit
+
             ledger_emit.emit(text, verification_result, message_id)
         except Exception:
             pass
@@ -741,6 +801,7 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
         try:
             import hashlib
             import json as _json
+
             email = (_extract_field(text, "Email") or "").lower().strip()
             design_id = _extract_field(text, "Design ID") or ""
             filename = _extract_field(text, "Filename") or ""
@@ -748,7 +809,10 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                 eh = hashlib.sha256(email.encode()).hexdigest()
                 json_path = f"designs/{eh}/{design_id}.json"
                 design_written = github_upload.write_design_json(
-                    "TrueSightDAO", "agroverse-designs", "main", json_path,
+                    "TrueSightDAO",
+                    "agroverse-designs",
+                    "main",
+                    json_path,
                     {
                         "design_id": design_id,
                         "email_hash": eh,
@@ -757,7 +821,7 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                         "dimensions": _extract_field(text, "Dimensions") or "4x2in",
                         "created_at": (_extract_field(text, "Timestamp") or ""),
                         "orders": [],
-                    }
+                    },
                 )
         except Exception:
             pass
@@ -766,22 +830,32 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
     if signature_verification == "success":
         try:
             from ..sheets import design_events_log
+
             if "[DESIGN UPLOAD EVENT]" in text:
                 email = (_extract_field(text, "Email") or "").lower().strip()
-                design_events_log.log_upload(email, _extract_field(text, "Design ID") or "",
-                                             _extract_field(text, "Filename") or "", text)
+                design_events_log.log_upload(
+                    email,
+                    _extract_field(text, "Design ID") or "",
+                    _extract_field(text, "Filename") or "",
+                    text,
+                )
             elif "[DESIGN ORDER EVENT]" in text:
                 email = (_extract_field(text, "Email") or "").lower().strip()
-                design_events_log.log_order(email, _extract_field(text, "Design ID") or "",
-                                            _extract_field(text, "Order ID") or "",
-                                            _extract_field(text, "Quantity") or "", text)
+                design_events_log.log_order(
+                    email,
+                    _extract_field(text, "Design ID") or "",
+                    _extract_field(text, "Order ID") or "",
+                    _extract_field(text, "Quantity") or "",
+                    text,
+                )
         except Exception:
             pass
 
     # --- email onboarding ([EMAIL REGISTERED] / [EMAIL VERIFICATION]) ---
     if signature_verification == "success":
         email_result = email_registration.handle_after_successful_verify(
-            text, verification_result, background, stages)
+            text, verification_result, background, stages
+        )
     else:
         email_result = None
 
@@ -792,12 +866,15 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
         else:
             background.add_task(dispatch.dispatch_event, text)
 
-    return JSONResponse({
-        "status": "ok",
-        "signature_verification": signature_verification,
-        "fileUploadedToGithub": file_uploaded,
-        "emailRegistration": email_result,
-    }, headers=_ACAO)
+    return JSONResponse(
+        {
+            "status": "ok",
+            "signature_verification": signature_verification,
+            "fileUploadedToGithub": file_uploaded,
+            "emailRegistration": email_result,
+        },
+        headers=_ACAO,
+    )
 
 
 @router.get("/dao/email_registration_status")
@@ -809,13 +886,13 @@ async def email_registration_status(public_key: str = "") -> JSONResponse:
     """
     pk = (public_key or "").strip()
     if not pk:
-        return JSONResponse({"status": "error", "error": "Missing public_key"},
-                            status_code=400, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Missing public_key"}, status_code=400, headers=_ACAO
+        )
     try:
         return JSONResponse(email_registration.get_status(pk), headers=_ACAO)
     except Exception as exc:
-        return JSONResponse({"status": "error", "error": str(exc)},
-                            status_code=500, headers=_ACAO)
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=500, headers=_ACAO)
 
 
 @router.post("/dao/submit_contribution_review")
@@ -834,27 +911,42 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
     text = str(form.get("text") or "").strip()
 
     if not text:
-        return JSONResponse({"status": "error", "error": "Missing text field"}, status_code=400, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Missing text field"}, status_code=400, headers=_ACAO
+        )
 
     # --- verify signature ---
     if not _has_signature_format(text):
-        return JSONResponse({
-            "status": "error",
-            "error": "Missing signature format (-------- / My Digital Signature: / Request Transaction ID:)",
-        }, status_code=400, headers=_ACAO)
+        return JSONResponse(
+            {
+                "status": "error",
+                "error": "Missing signature format (-------- / My Digital Signature: / Request Transaction ID:)",
+            },
+            status_code=400,
+            headers=_ACAO,
+        )
 
     try:
         verification_result = verify.verify(text)
     except verify.VerificationError as exc:
-        return JSONResponse({"status": "error", "error": f"Signature verification failed: {exc}"},
-                            status_code=401, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": f"Signature verification failed: {exc}"},
+            status_code=401,
+            headers=_ACAO,
+        )
     except Exception as exc:
-        return JSONResponse({"status": "error", "error": f"Signature verification error: {exc}"},
-                            status_code=500, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": f"Signature verification error: {exc}"},
+            status_code=500,
+            headers=_ACAO,
+        )
 
     if not verification_result.get("success"):
-        return JSONResponse({"status": "error", "error": "Signature verification failed"},
-                            status_code=401, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Signature verification failed"},
+            status_code=401,
+            headers=_ACAO,
+        )
 
     # --- resolve signer identity ---
     pk = verification_result.get("public_key", "")
@@ -863,19 +955,26 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
     signer_email = entry.get("email", "").strip() if entry else ""
 
     if not signer_name:
-        return JSONResponse({"status": "error", "error": "Could not resolve signer identity"},
-                            status_code=403, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Could not resolve signer identity"},
+            status_code=403,
+            headers=_ACAO,
+        )
 
     # --- check governor or Sentinel authority ---
     is_governor = signer_name in _TRUSTED_AGENTS or _is_governor(signer_name)
     is_sentinel = _resolve_sentinel_auth(verification_result) == "TRUE"
 
     if not is_governor and not is_sentinel:
-        return JSONResponse({
-            "status": "error",
-            "error": f"Only governors and Sentinels may submit review events. "
-                     f"Signer '{signer_name}' is not authorized.",
-        }, status_code=403, headers=_ACAO)
+        return JSONResponse(
+            {
+                "status": "error",
+                "error": f"Only governors and Sentinels may submit review events. "
+                f"Signer '{signer_name}' is not authorized.",
+            },
+            status_code=403,
+            headers=_ACAO,
+        )
 
     # --- extract fields ---
     action = _extract_field(text, "Action")
@@ -886,19 +985,29 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
 
     # --- validate required fields ---
     if not action:
-        return JSONResponse({"status": "error", "error": "Missing Action field"},
-                            status_code=400, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Missing Action field"}, status_code=400, headers=_ACAO
+        )
     if not scoring_hash_key:
-        return JSONResponse({"status": "error", "error": "Missing Scoring Hash Key field"},
-                            status_code=400, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Missing Scoring Hash Key field"},
+            status_code=400,
+            headers=_ACAO,
+        )
 
     action_upper = action.upper()
     if action_upper == "APPROVE" and not tdg_issued:
-        return JSONResponse({"status": "error", "error": "Approve requires TDGs Issued field"},
-                            status_code=400, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Approve requires TDGs Issued field"},
+            status_code=400,
+            headers=_ACAO,
+        )
     if action_upper == "REJECT" and not rejection_reason:
-        return JSONResponse({"status": "error", "error": "Reject requires Rejection Reason field"},
-                            status_code=400, headers=_ACAO)
+        return JSONResponse(
+            {"status": "error", "error": "Reject requires Rejection Reason field"},
+            status_code=400,
+            headers=_ACAO,
+        )
 
     # --- validate the reviewed contributor at the trust boundary ---
     # On Approve the Contributor Name is written to Scored Chatlogs Col A and decides who
@@ -912,10 +1021,14 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
         try:
             validators.dao_contributor_name(contributor_name)
         except ValueError as exc:
-            return JSONResponse({
-                "status": "error",
-                "error": f"Unknown contributor for review approval: {exc}",
-            }, status_code=422, headers=_ACAO)
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "error": f"Unknown contributor for review approval: {exc}",
+                },
+                status_code=422,
+                headers=_ACAO,
+            )
 
     # --- generate transaction ID ---
     transaction_id = _generate_transaction_id()
@@ -923,7 +1036,9 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
     # --- delete cache file ---
     cache_deleted = _delete_cache_file(scoring_hash_key)
     if not cache_deleted:
-        logger.warning("Cache file deletion failed or already gone for %s — continuing", scoring_hash_key)
+        logger.warning(
+            "Cache file deletion failed or already gone for %s — continuing", scoring_hash_key
+        )
 
     # --- append to Telegram Chat Logs ---
     # Build a record that includes the review event details, reviewer email, and transaction ID
@@ -943,25 +1058,35 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
     governor_authority = "YES" if is_governor else "NO"
     is_sentinel_str = "TRUE" if is_sentinel else ""
     try:
-        telegram_raw_log.add_record(review_record,
-                                    signature_verification="success",
-                                    governor_authority=governor_authority,
-                                    is_sentinel=is_sentinel_str)
+        telegram_raw_log.add_record(
+            review_record,
+            signature_verification="success",
+            governor_authority=governor_authority,
+            is_sentinel=is_sentinel_str,
+        )
     except telegram_raw_log.AppendFailure as exc:
         logger.error("submit_contribution_review: intake append failed, returning 503: %s", exc)
         return JSONResponse(
-            {"status": "error", "error": "intake_append_failed",
-             "detail": "The review event could not be written to the intake ledger. "
-                       "Nothing was recorded. Safe to retry."},
-            status_code=503, headers=_ACAO)
+            {
+                "status": "error",
+                "error": "intake_append_failed",
+                "detail": "The review event could not be written to the intake ledger. "
+                "Nothing was recorded. Safe to retry.",
+            },
+            status_code=503,
+            headers=_ACAO,
+        )
 
     # --- call GAS webhook in background ---
     background.add_task(_call_gas_review_webhook)
 
-    return JSONResponse({
-        "status": "ok",
-        "action": action,
-        "scoring_hash_key": scoring_hash_key,
-        "transaction_id": transaction_id,
-        "cache_deleted": cache_deleted,
-    }, headers=_ACAO)
+    return JSONResponse(
+        {
+            "status": "ok",
+            "action": action,
+            "scoring_hash_key": scoring_hash_key,
+            "transaction_id": transaction_id,
+            "cache_deleted": cache_deleted,
+        },
+        headers=_ACAO,
+    )
