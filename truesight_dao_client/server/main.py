@@ -30,6 +30,7 @@ from .routes import (
     health,
     proxy,
     qr_code_check,
+    qr_codes,
     query,
     shipping,
     shop_checkout,
@@ -69,9 +70,7 @@ def _configure_logging() -> None:
     root = logging.getLogger()
     if not root.handlers:
         handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
-        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
         root.addHandler(handler)
     app_logger._dao_protocol_logging_configured = True
 
@@ -133,12 +132,11 @@ def create_app() -> FastAPI:
     app.include_router(tracking.router, tags=["tracking"])
     app.include_router(shipping.router, tags=["shipping"])
     app.include_router(asset_verify.router, tags=["asset_verify"])
+    app.include_router(qr_codes.router, tags=["qr_codes"])
     app.include_router(dao.router, tags=["dao"])
     app.include_router(qr_code_check.router, tags=["qr_code_check"])
     app.include_router(shop_checkout.router, tags=["shop_checkout"])
-    app.include_router(
-        qr_code_check.router, prefix="/agroverse", tags=["qr_code_check"]
-    )
+    app.include_router(qr_code_check.router, prefix="/agroverse", tags=["qr_code_check"])
     app.include_router(stripe_order_sync.router, tags=["stripe_order_sync"])
     app.include_router(stripe_subscription.router, tags=["stripe_subscription"])
     app.include_router(stripe_webhook.router, tags=["stripe_webhook"])
