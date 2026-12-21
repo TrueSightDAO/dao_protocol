@@ -685,6 +685,15 @@ def test_is_claim_stub_is_false_for_an_ordinary_row(fake):
     assert tp._is_claim_stub([]) is False
 
 
+def test_claim_falls_back_to_v_for_the_txid_when_no_header_names_it(fake):
+    """The anchor column is header-located, so a tab whose header lost the
+    request_transaction_id label must still get the txid at V -- otherwise the
+    cron's txid belt silently misses and it appends a duplicate row."""
+    fake.sunmint[0] = ["h"] * 23
+    tp.claim(IntakeMeta(text=PLANTING_TEXT, update_id="Edgar_u_2", message_id="Edgar_m_2"))
+    assert fake.sunmint[-1][tp.COL_REQUEST_TX] == "e5f6txid"
+
+
 def test_stub_row_finds_the_claimed_row(fake):
     tp.claim(META)
     assert tp._stub_row("Edgar_u_1") == 2
