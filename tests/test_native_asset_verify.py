@@ -254,6 +254,39 @@ def test_blank_circulated_also_guards_the_division(ledger, circulated):
     assert out["voting_rights_circulated"] == circulated
 
 
+def test_formatted_text_cells_are_emitted_as_js_numbers(ledger):
+    """The Sheets API returns the cell's FORMATTED TEXT; GAS's getValue() returns a JS number.
+
+    Regression: with a string circulating supply (column E1 of ``Ledger history``) the
+    endpoint 500'd with ``unsupported operand type(s) for /: 'float' and 'str'``, and would
+    have emitted both numbers as JSON *strings* rather than the numbers GAS sends.
+    """
+    ledger(
+        contact=[contact_row("Gary Teh", SIG)],
+        signatures=[],
+        voting=[voting_row("Gary Teh", "1040396.3553048001")],
+        e1="2502899.252149198",
+    )
+    out = av.respond_for_signature(SIG, True, holdings=av.Holdings(1000.0, 0.0, 0.0, 0.0))
+    assert out["voting_rights"] == 1040396.3553048001
+    assert out["voting_rights_circulated"] == 2502899.252149198
+    assert isinstance(out["voting_rights"], float)
+    assert isinstance(out["voting_rights_circulated"], float)
+    assert out["asset_per_circulated_voting_right"] == 0.0004  # 1000 / 2502899.252149198
+
+
+def test_formatted_text_with_thousands_separators_still_parses(ledger):
+    ledger(
+        contact=[contact_row("A", SIG)],
+        signatures=[],
+        voting=[voting_row("A", "1,040,396.36")],
+        e1="2,502,899.25",
+    )
+    out = av.respond_for_signature(SIG, True, holdings=av.Holdings(1000.0, 0.0, 0.0, 0.0))
+    assert out["voting_rights"] == 1040396.36
+    assert out["voting_rights_circulated"] == 2502899.25
+
+
 def test_full_without_injected_holdings_uses_default_holdings(ledger, monkeypatch):
     from truesight_dao_client.server.native import asset_verify_providers as providers
 

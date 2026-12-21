@@ -122,6 +122,27 @@ def find_contributor(
     return None, NOT_FOUND_ERROR, None
 
 
+def _to_number(value: object) -> float | None:
+    """Coerce a Sheets-API cell to the JS number GAS gets from ``getValue()``.
+
+    GAS reads these cells with ``SpreadsheetApp`` ``getValue()``, which returns a real JS
+    number for a numeric cell. The Sheets **API** (what we have) hands back the cell's
+    *formatted text* instead -- ``'12395.20102'`` -- so anything that assumes a number
+    breaks. ``None`` is the "not a number at all" case; each caller decides whether that
+    means a blank cell, a ``0``, or an error.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace(",", "")
+        if not value:
+            return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
 def _to_fixed5(value: float) -> float:
     """JS ``parseFloat(x.toFixed(5))`` -- half-up, not Python's banker's rounding."""
     quantised = Decimal(str(value)).quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
@@ -177,12 +198,20 @@ def respond_for_signature(
     if holdings is None:
         holdings = default_holdings()
     total = total_assets(holdings)
-    circulated = rows.voting_rights_circulated
+    # GAS reads both of these with getValue(): a numeric cell arrives as a JS NUMBER and a
+    # blank one as "". The Sheets API gives formatted TEXT, so coerce -- and fall back to the
+    # raw cell when it is not numeric at all, which is exactly the shape GAS emits for blank.
+    voting_out = _to_number(voting)
+    if voting_out is None:
+        voting_out = voting
+    circulated_raw = rows.voting_rights_circulated
+    circulated = _to_number(circulated_raw)
+    circulated_out = circulated if circulated is not None else circulated_raw
     per_circulated = 0 if _is_zero(circulated) else total / circulated
     return {
         "contributor_name": name,
-        "voting_rights": voting,
-        "voting_rights_circulated": circulated,
+        "voting_rights": voting_out,
+        "voting_rights_circulated": circulated_out,
         "total_assets": _to_fixed5(total),
         "asset_per_circulated_voting_right": _to_fixed5(per_circulated),
         "usd_provisions_for_cash_out": _to_fixed5(holdings.usd_provisions_for_cash_out),

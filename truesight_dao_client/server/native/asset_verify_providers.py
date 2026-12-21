@@ -48,7 +48,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from ..sheets import base as sheets
-from .asset_verify import MAIN_LEDGER_ID, Holdings, _cell, _to_fixed5
+from .asset_verify import MAIN_LEDGER_ID, Holdings, _cell, _to_fixed5, _to_number
 
 REQUIRED_ENV_VARS = ("QUICKNODE_API_KEY", "WIX_API_KEY")
 
@@ -155,27 +155,6 @@ def http_request(
 
 
 # --- provider 1: off chain asset balance!D1 ----------------------------------------------
-
-
-def _to_number(value: object) -> float | None:
-    """Coerce a Sheets-API cell to the JS number GAS would have got from ``getValue()``.
-
-    GAS reads these cells with ``SpreadsheetApp`` ``getValue()``, which returns a real JS
-    number for a numeric cell. The Sheets **API** (what we have) instead hands back the
-    cell's *formatted text* -- ``'12395.20102'`` -- so a bare ``isinstance(x, float)``
-    check raises on every call. ``None`` is the ``isNaN`` case; each caller handles it
-    the way its GAS branch does.
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    if isinstance(value, str):
-        value = value.strip().replace(",", "")
-        if not value:
-            return None
-    try:
-        return float(value)
-    except ValueError:
-        return None
 
 
 def get_off_chain_asset_value() -> float:
