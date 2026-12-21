@@ -612,6 +612,9 @@ def test_build_plan_tree_link_routes_agl4_to_main(monkeypatch):
     plan = tpl.build_plan(tpl.parse(link_text()), NOW)
     assert plan.outcome == "LINKED"
     assert [(lg.target, lg.amount, lg.kind) for lg in plan.legs] == [("main", -1, "inventory")]
+    # GAS appendTreePlantingLedgerFulfillment_: a main-routed link discharges the customer
+    # liability against the program account, not the operator (ledger: "…Contract - agl4").
+    assert plan.legs[0].contributor == "SunMint Tree Planting Contract - agl4"
 
 
 def test_build_plan_tree_link_pool_source_books_four_legs(fake):
@@ -952,3 +955,15 @@ def test_handle_on_corrects_col_a_before_booking_any_leg(monkeypatch):
     track = order.index("update:" + tpl.TRACKING_TAB)
     legs = [i for i, e in enumerate(order) if e.startswith("append:")]
     assert legs and track < legs[0]
+
+
+# ---------------------------------------------------------------- customer contributor
+def test_customer_contributor_main_route_uses_the_program_account():
+    assert (
+        tpl.customer_contributor("Gary Teh", "https://agroverse.shop/agl4", True)
+        == "SunMint Tree Planting Contract - agl4"
+    )
+    assert tpl.customer_contributor("Gary Teh", "", True) == (
+        "SunMint Tree Planting Contract - main"
+    )
+    assert tpl.customer_contributor("Gary Teh", "https://agroverse.shop/agl4", False) == "Gary Teh"

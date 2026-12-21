@@ -87,6 +87,10 @@ LISTING_RESOLVED_COL = 27
 TREE_CHARGE_COL = 20  # Currencies col U (the per-tree INFRA charge)
 
 CUSTOMER_LIABILITY_LITERAL = "Cacao Tree To Be Planted"
+# GAS appendTreePlantingLedgerFulfillment_: a MAIN-routed link discharges the customer liability
+# against the program account, "SunMint Tree Planting Contract - " + the last path segment of the
+# QR's ledger URL (verified in the ledger: contributor "SunMint Tree Planting Contract - agl4").
+CUSTOMER_PROGRAM_ACCOUNT_PREFIX = "SunMint Tree Planting Contract - "
 POOL_LITERAL = "Cacao Tree Planted - Unassigned"
 TRANSFER_CURRENCY = "USD"
 CFR_PROGRAM_ACCOUNT = "CFR Anapu Farmer Payouts"
@@ -339,6 +343,20 @@ def compute_legs(
     return legs
 
 
+def customer_contributor(operator: str, ledger_url: str, routes_to_main: bool) -> str:
+    """Who discharges the sale-time customer liability on this link.
+
+    Mirrors ``appendTreePlantingLedgerFulfillment_``: a main-routed QR books the leg against
+    ``"SunMint Tree Planting Contract - " + ledgerName`` where ledgerName is the last path
+    segment of the QR's ledger URL (falling back to ``main`` when the URL is empty, matching
+    GAS's ``|| 'main'``); every other route keeps the operator.
+    """
+    if not routes_to_main:
+        return operator
+    parts = [part for part in str(ledger_url or "").strip().split("/") if part]
+    return CUSTOMER_PROGRAM_ACCOUNT_PREFIX + (parts[-1] if parts else "main")
+
+
 def resolve_sunmint_row(rows: list, txid: str, message_id: str) -> tuple[int, str]:
     """(1-based row, reason). txid first (stable), then the legacy message-id fallback.
 
@@ -480,8 +498,8 @@ def build_plan(event: Event, now: str) -> Plan:
     routes_to_main = str(ledger_url).strip() in MAIN_LEDGER_LEDGER_URLS
 
     if not event.sunmint_message_id and event.plot_id:
-        return _build_plot_link(plan, event, operator, routes_to_main)
-    return _build_tree_link(plan, event, operator, routes_to_main)
+        return _build_plot_link(plan, event, operator, routes_to_main, ledger_url)
+    return _build_tree_link(plan, event, operator, routes_to_main, ledger_url)
 
 
 def _charge_or_refuse(plan: Plan, routes_to_main: bool) -> tuple[float | None, bool]:
@@ -495,7 +513,9 @@ def _charge_or_refuse(plan: Plan, routes_to_main: bool) -> tuple[float | None, b
     return charge, True
 
 
-def _build_plot_link(plan: Plan, event: Event, operator: str, routes_to_main: bool) -> Plan:
+def _build_plot_link(
+    plan: Plan, event: Event, operator: str, routes_to_main: bool, ledger_url: str
+) -> Plan:
     plot = resolve_plot(event.plot_id)
     if plot is None:
         return _refuse(plan, f'Plot "{event.plot_id}" not found, invalidated, or missing Farmer')
@@ -507,13 +527,16 @@ def _build_plot_link(plan: Plan, event: Event, operator: str, routes_to_main: bo
         f"{_col_letter(STATUS_COL_DEST)}{plan.qr_row}": "ASSIGNED_TO_TREE",
         f"{_col_letter(LINKED_PLOT_ID_COL)}{plan.qr_row}": plot_id,
     }
-    plan.legs = compute_legs(operator, farmer, resolve_source(farmer), charge, routes_to_main)
+    customer = customer_contributor(operator, ledger_url, routes_to_main)
+    plan.legs = compute_legs(customer, farmer, resolve_source(farmer), charge, routes_to_main)
     plan.outcome = "LINKED"
     plan.reason = "" if plan.legs else "Ledger fulfillment not booked - see log"
     return plan
 
 
-def _build_tree_link(plan: Plan, event: Event, operator: str, routes_to_main: bool) -> Plan:
+def _build_tree_link(
+    plan: Plan, event: Event, operator: str, routes_to_main: bool, ledger_url: str
+) -> Plan:
     charge, ok = _charge_or_refuse(plan, routes_to_main)
     if not ok:
         return plan
@@ -540,7 +563,8 @@ def _build_tree_link(plan: Plan, event: Event, operator: str, routes_to_main: bo
         f"{_col_letter(SM_LINKED_AT_COL)}{sunmint_row}": plan.tracking[marker],
     }
     farmer = farmer_for_sunmint_row(row) or operator
-    plan.legs = compute_legs(operator, farmer, resolve_source(farmer), charge, routes_to_main)
+    customer = customer_contributor(operator, ledger_url, routes_to_main)
+    plan.legs = compute_legs(customer, farmer, resolve_source(farmer), charge, routes_to_main)
     plan.outcome = "LINKED"
     plan.reason = "" if plan.legs else "Ledger fulfillment not booked - see log"
     return plan
