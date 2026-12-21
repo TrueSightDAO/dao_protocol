@@ -405,6 +405,12 @@ class FakeBook:
             return [[r[0] if r else ""] for r in rows]
         return rows
 
+    def append_row_raw(self, sid, rng, row):
+        """The claim append -- not a stamp, so it is not recorded in ``updates``."""
+        tab, _ = self._split(rng)
+        self.books.setdefault((sid, tab), []).append(list(row))
+        return {}
+
     def batch_update(self, sid, data):
         self.updates.append((sid, data))
         for item in data:
@@ -749,3 +755,31 @@ def test_ledger_catalog_reads_name_and_resolved_url(fake):
     catalog = im.ledger_catalog()
     assert ["AGL13", AGL13_URL] in catalog
     assert ["", ""] not in catalog
+
+
+def test_a_claim_stub_row_is_invisible_to_the_phase_2_cron(p2):
+    """The claim stub (col A only, blank col N) must not be swept by phase 2.
+
+    GAS process_movement_telegram_logs.js L1343-1349:
+        const status = row[13]; // Column N: Status
+        if (status !== 'NEW') { ... return; }
+    A blank status is a plain skip -- no ERROR stamp, no zero-amount legs.
+    """
+    book = p2()
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    stub = book.tab(im.OPS_SHEET_ID, im.INVENTORY_TAB)[1]
+    assert stub[0] == int(UPDATE_ID) and stub[13] == ""
+    book.updates.clear()
+    assert settle() == []
+    assert book.updates == []
+
+
+def test_a_claim_stub_is_swept_once_the_real_row_lands(p2):
+    """Only the completed row (N = NEW) is booked; the stub is still ignored."""
+    book = p2(inventory_rows=[])
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    rows = book.tab(im.OPS_SHEET_ID, im.INVENTORY_TAB)
+    rows.append(movement_row(update_id=UPDATE_ID))
+    plans = settle()
+    assert [p.row for p in plans] == [3]
+    assert book.stamps() == {"N3": "PROCESSED", "O3": "2,3"}
