@@ -157,13 +157,35 @@ def http_request(
 # --- provider 1: off chain asset balance!D1 ----------------------------------------------
 
 
+def _to_number(value: object) -> float | None:
+    """Coerce a Sheets-API cell to the JS number GAS would have got from ``getValue()``.
+
+    GAS reads these cells with ``SpreadsheetApp`` ``getValue()``, which returns a real JS
+    number for a numeric cell. The Sheets **API** (what we have) instead hands back the
+    cell's *formatted text* -- ``'12395.20102'`` -- so a bare ``isinstance(x, float)``
+    check raises on every call. ``None`` is the ``isNaN`` case; each caller handles it
+    the way its GAS branch does.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace(",", "")
+        if not value:
+            return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
 def get_off_chain_asset_value() -> float:
     rows = sheets.get_values(MAIN_LEDGER_ID, _a1(ASSET_SHEET_TAB, "D1"))
     value = rows[0][0] if rows and rows[0] else None
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+    number = _to_number(value)
+    if number is None:
         # GAS: ``assets.toFixed(5)`` on a non-number throws TypeError, uncaught.
         raise TypeError("off chain asset balance!D1 is not a number")
-    return _to_fixed5(float(value))
+    return _to_fixed5(number)
 
 
 # --- provider 4: USD provisions for voting-rights cash-out -------------------------------
@@ -175,10 +197,8 @@ def get_usd_provisions_for_cash_out() -> float:
         label = _cell(row, PROVISIONS_LABEL_COL)
         label = str(label).strip() if label else ""
         if PROVISIONS_LABEL in label:
-            value = _cell(row, PROVISIONS_VALUE_COL)
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
+            number = _to_number(_cell(row, PROVISIONS_VALUE_COL))
+            if number is None:
                 return 0.0  # GAS: ``isNaN(num) ? 0``
             return _to_fixed5(number)
     return 0.0  # GAS: row not found -> 0

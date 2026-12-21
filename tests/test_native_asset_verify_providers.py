@@ -40,6 +40,40 @@ def test_off_chain_asset_value_propagates_on_an_empty_cell(monkeypatch):
         pv.get_off_chain_asset_value()
 
 
+# --- the Sheets API hands back the *formatted string*, not a JS number ------------------
+# GAS gets a real number from ``getValue()``; the API returns ``'12395.20102'``. Regression:
+# the first dry-run 500'd with ``TypeError: off chain asset balance!D1 is not a number``.
+
+
+def test_off_chain_asset_value_coerces_the_formatted_string(monkeypatch):
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [["12395.20102"]])
+    assert pv.get_off_chain_asset_value() == 12395.20102
+
+
+def test_off_chain_asset_value_coerces_a_thousands_separated_string(monkeypatch):
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: [["12,395.20102"]])
+    assert pv.get_off_chain_asset_value() == 12395.20102
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,  # a bool is an int in python -- must NOT be read as 1
+        ["nope"],  # not a scalar cell at all
+        "  ",  # blank after stripping
+        "N/A",  # the uncaught-TypeError case
+        None,  # empty cell
+    ],
+)
+def test_to_number_returns_none_for_a_non_numeric_cell(value):
+    assert pv._to_number(value) is None
+
+
+@pytest.mark.parametrize(("value", "expected"), [(7, 7.0), (1.5, 1.5), (" 8.25 ", 8.25)])
+def test_to_number_passes_numbers_and_numeric_text_through(value, expected):
+    assert pv._to_number(value) == expected
+
+
 def test_off_chain_asset_value_propagates_a_sheets_failure(monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("sheets down")
@@ -58,6 +92,13 @@ def test_provisions_finds_the_row_by_substring(monkeypatch):
         ["cash", 1, 1, 5],
         ["USD - provisions for voting rights cash out (2026)", 0, 0, 9876.543219],
     ]
+    monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
+    assert pv.get_usd_provisions_for_cash_out() == 9876.54322
+
+
+def test_provisions_coerces_a_formatted_string_value(monkeypatch):
+    """Same API-formatted-text fix as off-chain assets: ``'9,876.543219'`` is a number."""
+    rows = [["h"], [pv.PROVISIONS_LABEL, 0, 0, "9,876.543219"]]
     monkeypatch.setattr(pv.sheets, "get_values", lambda sid, rng, key_path=None: rows)
     assert pv.get_usd_provisions_for_cash_out() == 9876.54322
 
