@@ -25,9 +25,7 @@ def test_missing_attachment_is_400():
 
 
 def test_empty_attachment_is_400():
-    r = client.post(
-        "/dao/read_watermark_gps", files={"attachment": ("p.jpg", b"", "image/jpeg")}
-    )
+    r = client.post("/dao/read_watermark_gps", files={"attachment": ("p.jpg", b"", "image/jpeg")})
     assert r.status_code == 400
     assert r.json()["error"] == "empty_attachment"
 
@@ -122,9 +120,7 @@ def test_oversize_upload_is_413(monkeypatch):
     monkeypatch.setattr(
         watermark,
         "get_settings",
-        lambda: type(
-            "S", (), {"read_watermark_timeout_s": 10, "read_watermark_max_bytes": 8}
-        )(),
+        lambda: type("S", (), {"read_watermark_timeout_s": 10, "read_watermark_max_bytes": 8})(),
     )
     r = client.post("/dao/read_watermark_gps", files=_PHOTO)
     assert r.status_code == 413

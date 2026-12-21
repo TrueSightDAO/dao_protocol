@@ -124,10 +124,7 @@ def test_invalid_args_exit_2_without_submitting(monkeypatch, capsys):
     )
     monkeypatch.setattr(client.session, "post", _boom)
 
-    assert (
-        rcr.main(["Approve", "--scoring-hash-key", "abc123", "--tdgs-issued", "12"])
-        == 2
-    )
+    assert rcr.main(["Approve", "--scoring-hash-key", "abc123", "--tdgs-issued", "12"]) == 2
     assert "contributor_name" in capsys.readouterr().err
 
 

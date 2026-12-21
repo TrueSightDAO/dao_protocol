@@ -31,9 +31,7 @@ def _row(
     manager=MATHEUS,
     status="MINTED",
 ):
-    return QrRow(
-        row=row, qr_code=code, currency=currency, manager=manager, status=status
-    )
+    return QrRow(row=row, qr_code=code, currency=currency, manager=manager, status=status)
 
 
 class TestColumnLetters:

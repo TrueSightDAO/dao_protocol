@@ -109,13 +109,9 @@ def test_verified_event_is_returned_as_plain_dict(monkeypatch):
 # endpoint contract
 # --------------------------------------------------------------------------- #
 def test_webhook_acks_and_queues(monkeypatch):
-    monkeypatch.setattr(
-        stripe_webhook, "verify_and_parse", lambda payload, sig: (_event(), None)
-    )
+    monkeypatch.setattr(stripe_webhook, "verify_and_parse", lambda payload, sig: (_event(), None))
     monkeypatch.setattr(stripe_webhook, "dispatch", lambda ev: True)
-    r = client.post(
-        "/stripe/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=x"}
-    )
+    r = client.post("/stripe/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=x"})
     assert r.status_code == 200
     assert r.json() == {
         "status": "ok",
@@ -147,9 +143,7 @@ def test_unhandled_event_still_acks(monkeypatch):
         lambda payload, sig: (_event("customer.created"), None),
     )
     monkeypatch.setattr(stripe_webhook, "dispatch", lambda ev: False)
-    r = client.post(
-        "/stripe/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=x"}
-    )
+    r = client.post("/stripe/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=x"})
     assert r.status_code == 200
     assert r.json()["queued"] is True
 
@@ -188,18 +182,13 @@ def test_checkout_session_completed_runs_order_sync(monkeypatch):
         lambda sid: seen.update({"sid": sid}) or {"status": "created"},
     )
     assert (
-        stripe_webhook.dispatch(
-            _event("checkout.session.completed", {"id": "cs_live_9"})
-        )
-        is True
+        stripe_webhook.dispatch(_event("checkout.session.completed", {"id": "cs_live_9"})) is True
     )
     assert seen["sid"] == "cs_live_9"
 
 
 def test_checkout_session_without_id_is_not_handled(monkeypatch):
-    monkeypatch.setattr(
-        stripe_webhook.order_sync, "sync", lambda sid: {"status": "created"}
-    )
+    monkeypatch.setattr(stripe_webhook.order_sync, "sync", lambda sid: {"status": "created"})
     assert stripe_webhook.dispatch(_event("checkout.session.completed", {})) is False
 
 
@@ -211,25 +200,13 @@ def test_handler_exception_does_not_stop_other_handlers(monkeypatch):
 
     monkeypatch.setattr(stripe_webhook.order_sync, "sync", _boom)
     wrote = {}
-    monkeypatch.setattr(
-        stripe_webhook, "write_subscription_row", lambda **kw: wrote.update(kw)
-    )
-    assert (
-        stripe_webhook.dispatch(_event(obj={"id": "cs_1", "subscription": "sub_1"}))
-        is True
-    )
+    monkeypatch.setattr(stripe_webhook, "write_subscription_row", lambda **kw: wrote.update(kw))
+    assert stripe_webhook.dispatch(_event(obj={"id": "cs_1", "subscription": "sub_1"})) is True
     assert wrote["subscription_id"] == "sub_1"
 
 
 def test_subscription_deleted_marks_cancelled(monkeypatch):
     seen = {}
-    monkeypatch.setattr(
-        stripe_webhook, "mark_subscription_cancelled", lambda **kw: seen.update(kw)
-    )
-    assert (
-        stripe_webhook.dispatch(
-            _event("customer.subscription.deleted", {"id": "sub_9"})
-        )
-        is True
-    )
+    monkeypatch.setattr(stripe_webhook, "mark_subscription_cancelled", lambda **kw: seen.update(kw))
+    assert stripe_webhook.dispatch(_event("customer.subscription.deleted", {"id": "sub_9"})) is True
     assert seen["subscription_id"] == "sub_9"

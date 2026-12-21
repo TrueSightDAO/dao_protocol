@@ -1,0 +1,476 @@
+"""[KAN-304] [CURRENCY CONVERSION EVENT] native port.
+
+Every expectation is taken from CurrencyConversion.js (tokenomics). The sheet layer is a
+fake that WHITELISTS the (spreadsheet id, tab) pairs this flow touches and returns
+STRINGS like the Sheets API, so the tests assert the exact cells written -- not just that
+"something" was written.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from truesight_dao_client.server.native import currency_conversion as cc
+from truesight_dao_client.server.native.base import IntakeMeta, NativeContext
+
+OPS = cc.OPS_SHEET_ID
+MAIN = cc.MAIN_LEDGER_ID
+UPDATE_ID = "910001"
+MESSAGE_ID = "4242"
+REQ_ID = "0xabc123"
+
+_A1 = re.compile(r"^([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$")
+
+INTAKE_HEADER = [
+    "Telegram Update ID",
+    "Telegram Message ID",
+    "Currency Conversion Log Message",
+    "Reporter Name",
+    "Warehouse Manager",
+    "Ledger Name",
+    "Ledger URL",
+    "Source Currency",
+    "Source Amount",
+    "Target Currency",
+    "Target Amount",
+    "Conversion Date",
+    "Description",
+    "Status",
+    "Ledger Lines Number",
+]
+
+EVENT = """[CURRENCY CONVERSION EVENT]
+- Ledger: offchain
+- Ledger URL: 
+- Warehouse Manager: Gary Teh
+- Source Currency: USD
+- Source Amount: 100.00
+- Target Currency: BRL
+- Target Amount: 520.00
+- Implied Rate: 5.2
+- Conversion Date: 20261221
+- Description: USD to BRL conversion
+- Attached Filename: receipt.pdf
+- Destination Currency Conversion File Location: https://example.com/receipts/receipt.pdf
+My Digital Signature: AQID-sig-gary
+Request Transaction ID: 0xabc123
+"""
+
+
+def _ci(letters: str) -> int:
+    n = 0
+    for ch in letters:
+        n = n * 26 + (ord(ch) - 64)
+    return n
+
+
+class FakeSheets:
+    """Sheets v4 stand-in: whitelisted tabs, STRING cells (what the API really returns)."""
+
+    def __init__(self, tabs: dict):
+        self.tabs = tabs
+        self.appends: list[tuple] = []
+        self.raws: list[tuple] = []
+        self.updates: list[tuple] = []
+
+    def _rows(self, spreadsheet_id: str, rng: str):
+        tab, _, a1 = rng.partition("!")
+        key = (spreadsheet_id, tab.strip("'"))
+        if key not in self.tabs:
+            raise KeyError(f"{key} is not a tab this flow touches (the fake whitelists real tabs)")
+        return self.tabs[key], a1
+
+    def get_values(self, spreadsheet_id: str, rng: str):
+        rows, a1 = self._rows(spreadsheet_id, rng)
+        m = _A1.match(a1)
+        c1 = _ci(m.group(1))
+        r1 = int(m.group(2)) if m.group(2) else 1
+        c2 = _ci(m.group(3)) if m.group(3) else c1
+        r2 = int(m.group(4)) if m.group(4) else len(rows)
+        width = c2 - c1 + 1
+        out = []
+        for row in rows[r1 - 1 : r2]:
+            cells = [str(c) for c in row[c1 - 1 : c2]]
+            cells += [""] * (width - len(cells))
+            out.append(cells)
+        return out
+
+    def append_row_raw(self, spreadsheet_id: str, rng: str, values: list):
+        rows, _ = self._rows(spreadsheet_id, rng)
+        self.appends.append((spreadsheet_id, rng, list(values)))
+        rows.append(list(values))
+
+    def batch_update(self, spreadsheet_id: str, data: list):
+        self.updates.append((spreadsheet_id, data))
+        for item in data:
+            rows, a1 = self._rows(spreadsheet_id, item["range"])
+            m = _A1.match(a1)
+            c1 = _ci(m.group(1))
+            r1 = int(m.group(2) or 1)
+            for d_row, vals in enumerate(item["values"]):
+                r = r1 + d_row
+                while len(rows) < r:
+                    rows.append([])
+                row = rows[r - 1]
+                for d_col, v in enumerate(vals):
+                    c = c1 + d_col
+                    while len(row) < c:
+                        row.append("")
+                    row[c - 1] = v
+
+    def update_cell_raw(self, spreadsheet_id: str, a1_range: str, value, key_path=None):
+        self.raws.append((spreadsheet_id, a1_range, value))
+        self.batch_update(spreadsheet_id, [{"range": a1_range, "values": [[value]]}])
+
+
+def build(over: dict | None = None) -> FakeSheets:
+    tabs = {
+        (OPS, cc.INTAKE_TAB): [list(INTAKE_HEADER)],
+        (MAIN, cc.OFFCHAIN_TAB): [
+            ["Date", "Description", "Fund Handler", "Amount", "Inventory Type"]
+        ],
+        (OPS, cc.CHAT_LOGS_TAB): [["update_id", "", "", "message_id", "", "", "msg"]],
+    }
+    tabs.update(over or {})
+    return FakeSheets(tabs)
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    fs = build()
+    monkeypatch.setattr(cc.sheets, "get_values", fs.get_values)
+    monkeypatch.setattr(cc.sheets, "append_row_raw", fs.append_row_raw)
+    monkeypatch.setattr(cc.sheets, "batch_update", fs.batch_update)
+    monkeypatch.setattr(cc.sheets, "update_cell_raw", fs.update_cell_raw)
+    return fs
+
+
+def meta(text: str = EVENT) -> IntakeMeta:
+    return IntakeMeta(text=text, update_id=UPDATE_ID, message_id=MESSAGE_ID)
+
+
+def ctx(text: str = EVENT, dry_run: bool = False) -> NativeContext:
+    return NativeContext(text=text, flow=cc.FLOW, mode="on", dry_run=dry_run, intake=meta(text))
+
+
+def intake_row(fs: FakeSheets) -> list:
+    return fs.tabs[(OPS, cc.INTAKE_TAB)][1]
+
+
+def legs(fs: FakeSheets) -> list:
+    return [values for (_, rng, values) in fs.appends if cc.OFFCHAIN_TAB in rng]
+
+
+# ------------------------------------------------------------------ parse (:173-246)
+
+
+def test_parse_reads_every_field_the_gas_regexes_read():
+    e = cc.parse(EVENT)
+    assert e.ledger_name == "offchain"
+    assert e.ledger_url == ""  # blank in the DApp payload, must not eat the next line
+    assert e.warehouse_manager == "Gary Teh"
+    assert e.source_currency == "USD"
+    assert e.source_amount == 100.0
+    assert e.target_currency == "BRL"
+    assert e.target_amount == 520.0
+    assert e.conversion_date == "20261221"
+    assert e.request_transaction_id == REQ_ID
+    assert e.digital_signature == "AQID-sig-gary"
+    assert e.offchain is True
+
+
+def test_parse_never_uppercases_a_currency_label():
+    # :79-87 -- the 2026-09-18 'BRAZILIAN REIS' incident: upper-casing minted a NEW label
+    # and split the case-sensitive off-chain balance rollup in two.
+    e = cc.parse(EVENT.replace("Source Currency: USD", "Source Currency: brazilian reis"))
+    assert e.source_currency == "brazilian reis"
+
+
+def test_amounts_parse_through_a_comma_thousands_separator():
+    e = cc.parse(EVENT.replace("Source Amount: 100.00", "Source Amount: 1,250.50"))
+    assert e.source_amount == 1250.50
+
+
+# --------------------------------------------------- the claim marker (:75, :371, :597)
+
+
+def test_claim_publishes_a_status_the_gas_filter_skips(fake):
+    cc.claim(meta())
+    row = intake_row(fake)
+    # CurrencyConversion.js:371 -- `if (row[CC_STATUS_COL] !== 'NEW') continue;`
+    assert str(row[cc.CC_STATUS_COL]) != "NEW"
+    assert row[cc.CC_STATUS_COL] == cc.STATUS_CLAIMED
+
+
+def test_claim_row_carries_the_ids_the_gas_ingest_dedupes_on(fake):
+    cc.claim(meta())
+    row = intake_row(fake)
+    # :263-264 -- currencyConversionRecordExists matches on BOTH ids, so GAS's own ingest
+    # (:597) cannot mint a second intake row for this submission.
+    assert row[cc.CC_UPDATE_ID_COL] == UPDATE_ID
+    assert row[cc.CC_MESSAGE_ID_COL] == MESSAGE_ID
+    assert len(row) == cc.INTAKE_WIDTH  # same 15-column shape as rowToAppend (:294-310)
+
+
+def test_claim_does_not_append_a_second_row_for_the_same_submission(fake):
+    cc.claim(meta())
+    cc.claim(meta())
+    assert len(fake.tabs[(OPS, cc.INTAKE_TAB)]) == 2  # header + one row
+
+
+def test_release_hands_the_row_back_to_apps_script(fake):
+    cc.claim(meta())
+    cc.release(meta())
+    assert intake_row(fake)[cc.CC_STATUS_COL] == "NEW"
+
+
+def test_claim_refuses_a_row_it_cannot_parse_so_gas_keeps_it(fake):
+    with pytest.raises(RuntimeError):
+        cc.claim(meta(EVENT.replace("Target Amount: 520.00", "Target Amount: 0")))
+    assert len(fake.tabs[(OPS, cc.INTAKE_TAB)]) == 1  # nothing claimed
+
+
+# ------------------------------------------------------ the ledger legs (:484-516)
+
+
+def test_handle_appends_both_legs_with_numeric_amounts(fake):
+    cc.claim(meta())
+    plan = cc.handle(ctx())
+    debit, credit = legs(fake)
+    assert len(debit) == 5  # offchain transactions has no Category column (:477)
+    assert debit[3] == -100.0 and isinstance(debit[3], float)
+    assert credit[3] == 520.0 and isinstance(credit[3], float)
+    assert debit[4] == "USD" and credit[4] == "BRL"
+    assert debit[2] == credit[2] == "Gary Teh"
+    assert plan.ledger_lines == "2,3"  # header is row 1, so the legs land at 2 and 3
+
+
+def test_handle_marks_processed_and_writes_the_lines_as_raw_text(fake):
+    cc.claim(meta())
+    cc.handle(ctx())
+    row = intake_row(fake)
+    assert row[cc.CC_STATUS_COL] == "PROCESSED"
+    assert row[cc.CC_LEDGER_LINES_COL] == "2,3"
+    # Written RAW: '3298,3299' under USER_ENTERED would land as the number 32983299 (:510-516).
+    assert [a1 for (_, a1, _) in fake.raws] == [f"'{cc.INTAKE_TAB}'!O2"]
+
+
+def test_dry_run_appends_nothing_and_leaves_the_claim_status(fake):
+    cc.claim(meta())
+    plan = cc.handle(ctx(dry_run=True))
+    assert legs(fake) == []
+    assert plan.ledger_lines == ""
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_CLAIMED
+
+
+def test_a_same_currency_row_is_marked_failed_and_no_leg_is_appended(fake):
+    text = EVENT.replace("Target Currency: BRL", "Target Currency: USD")
+    fs_row = [UPDATE_ID, MESSAGE_ID, text, "", "Gary Teh", "offchain", "", "USD", "100.00"]
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(fs_row + ["USD", "100.00", "20261221", "", "NEW", ""])
+    cc.handle(ctx(text))
+    assert legs(fake) == []
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_FAILED
+
+
+def test_an_append_that_does_not_grow_the_tab_raises(fake, monkeypatch):
+    cc.claim(meta())
+    monkeypatch.setattr(fake, "append_row_raw", lambda *a, **k: None)
+    monkeypatch.setattr(cc.sheets, "append_row_raw", fake.append_row_raw)
+    with pytest.raises(RuntimeError, match="did not grow"):
+        cc.handle(ctx())
+
+
+def test_a_replayed_event_does_not_append_the_pair_again(fake):
+    replayed = [
+        UPDATE_ID,
+        MESSAGE_ID,
+        EVENT,
+        "",
+        "Gary Teh",
+        "offchain",
+        "",
+        "USD",
+        "100.00",
+        "BRL",
+        "520.00",
+        "20261221",
+        "",
+        "NEW",
+        "",
+    ]
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(replayed)
+    fake.tabs[(MAIN, cc.OFFCHAIN_TAB)].append(
+        ["20261221", f"already booked {REQ_ID}", "Gary Teh", "-100", "USD"]
+    )
+    plan = cc.handle(ctx())
+    assert legs(fake) == []  # :457-461 -- idempotency scan wins
+    assert plan.ledger_lines == "2"
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_PROCESSED
+
+
+def test_a_managed_ledger_raises_so_the_runner_releases_the_claim(fake):
+    text = EVENT.replace("- Ledger: offchain", "- Ledger: AGL15").replace(
+        "- Ledger URL: ", "- Ledger URL: https://docs.google.com/spreadsheets/d/AGL15xx/edit"
+    )
+    with pytest.raises(RuntimeError, match="managed-ledger"):
+        cc.handle(ctx(text))
+
+
+def test_the_flow_is_registered_on_the_package_import():
+    import truesight_dao_client.server.native as native
+
+    spec = native.REGISTRY[cc.FLOW]
+    assert spec.event_tags == (cc.TAG,)
+    assert spec.claim is cc.claim and spec.release is cc.release
+    assert spec.replaces_actions == (cc.GAS_ACTION,)
+
+
+# ------------------------------------------- release safety / the duplicate stub (#236, #239)
+
+
+def test_claim_flips_a_gas_authored_new_row_instead_of_appending_a_twin(fake):
+    # GAS's own ingest minted the row and left it 'NEW' -- the :371 filter still lets the
+    # cron take it, so the claim has to BE the cell flip.
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        [
+            UPDATE_ID,
+            MESSAGE_ID,
+            EVENT,
+            "",
+            "Gary Teh",
+            "offchain",
+            "",
+            "USD",
+            "100.00",
+            "BRL",
+            "520.00",
+            "20261221",
+            "",
+            "NEW",
+            "",
+        ]
+    )
+    cc.claim(meta())
+    assert len(fake.tabs[(OPS, cc.INTAKE_TAB)]) == 2  # no twin row
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_CLAIMED
+
+
+def test_release_never_un_marks_a_row_handle_already_completed(fake):
+    cc.claim(meta())
+    cc.handle(ctx())
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_PROCESSED
+    cc.release(meta())
+    # Un-marking here would hand a booked event back to the Apps Script cron (#236/#239).
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_PROCESSED
+
+
+def test_release_never_un_marks_a_failed_row(fake):
+    text = EVENT.replace("Target Currency: BRL", "Target Currency: USD")
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        [
+            UPDATE_ID,
+            MESSAGE_ID,
+            text,
+            "",
+            "Gary Teh",
+            "offchain",
+            "",
+            "USD",
+            "100.00",
+            "USD",
+            "100.00",
+            "20261221",
+            "",
+            "NEW",
+            "",
+        ]
+    )
+    cc.handle(ctx(text))
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_FAILED
+    cc.release(meta(text))
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_FAILED
+
+
+def test_release_is_a_noop_on_a_row_that_is_already_new(fake):
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        [
+            UPDATE_ID,
+            MESSAGE_ID,
+            EVENT,
+            "",
+            "Gary Teh",
+            "offchain",
+            "",
+            "USD",
+            "100.00",
+            "BRL",
+            "520.00",
+            "20261221",
+            "",
+            "NEW",
+            "",
+        ]
+    )
+    cc.release(meta())
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_NEW
+
+
+def test_release_still_returns_our_own_unfinished_claim_to_the_cron(fake):
+    cc.claim(meta())
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_CLAIMED
+    cc.release(meta())
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_NEW
+
+
+def test_the_duplicate_path_leaves_no_stub_claimed(fake):
+    # A prior run already resolved this submission. handle() must write nothing AND must
+    # not leave (or put back) a claim: outcome DUPLICATE, status untouched.
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        [
+            UPDATE_ID,
+            MESSAGE_ID,
+            EVENT,
+            "",
+            "Gary Teh",
+            "offchain",
+            "",
+            "USD",
+            "100.00",
+            "BRL",
+            "520.00",
+            "20261221",
+            "",
+            cc.STATUS_PROCESSED,
+            "2,3",
+        ]
+    )
+    plan = cc.handle(ctx())
+    assert plan.outcome == "DUPLICATE"
+    assert legs(fake) == []
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_PROCESSED
+    assert intake_row(fake)[cc.CC_LEDGER_LINES_COL] == "2,3"  # audit trail preserved
+
+
+def test_every_outcome_stamps_a_plan_outcome(fake):
+    cc.claim(meta())
+    assert cc.handle(ctx(dry_run=True)).outcome == "DRY_RUN"
+    assert cc.handle(ctx()).outcome == "PROCESSED"
+
+
+# ------------------------------------------------- parity comparator (checklist item 7)
+
+
+def test_compare_leg_matches_gas_written_rows_across_cell_types():
+    planned = ["20261221", "USD to BRL conversion", "Gary Teh", -100.0, "USD"]
+    # Sheets returns strings; a typed date cell comes back as a datetime-shaped string.
+    actual = ["2026-12-21", "USD  to  BRL conversion", "Gary Teh", "-100.00", "USD"]
+    assert cc.compare_leg(planned, actual) == []
+
+
+def test_compare_leg_reports_a_real_divergence():
+    planned = ["20261221", "USD to BRL conversion", "Gary Teh", -100.0, "USD"]
+    actual = ["20261221", "USD to BRL conversion", "Gary Teh", "-100.00", "BRL"]
+    diffs = cc.compare_leg(planned, actual)
+    assert len(diffs) == 1 and diffs[0].startswith("col5")

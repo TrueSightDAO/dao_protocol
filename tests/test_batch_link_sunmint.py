@@ -73,9 +73,7 @@ def test_no_target_left_leaves_qr_unallocated():
 
 def test_available_units_caps_the_run():
     qrs = [_qr("Q1", "a@x.com"), _qr("Q2", "b@x.com")]
-    pairs, un = m.compute_allocations(
-        qrs, [_tree("T1"), _tree("T2")], [], available_units=1
-    )
+    pairs, un = m.compute_allocations(qrs, [_tree("T1"), _tree("T2")], [], available_units=1)
     assert len(pairs) == 1 and [q.qr_code for q in un] == ["Q2"]
 
 
@@ -221,9 +219,7 @@ def test_select_tree_units_skips_unphotographed_and_unlinked_status_only():
 def test_compute_allocations_never_assigns_one_tree_to_two_qrs():
     # Two distinct-email QRs, one tree -> second QR gets NO tree (1:1 preserved).
     tree = _tree("E_001")
-    pairs, un = m.compute_allocations(
-        [_qr("Q1", "a@x.com"), _qr("Q2", "b@x.com")], [tree], []
-    )
+    pairs, un = m.compute_allocations([_qr("Q1", "a@x.com"), _qr("Q2", "b@x.com")], [tree], [])
     tree_targets = [p.target_id for p in pairs if p.kind == "tree"]
     assert tree_targets == ["E_001"]  # exactly once
     assert [q.qr_code for q in un] == ["Q2"]
@@ -233,8 +229,6 @@ def test_compute_allocations_dedupes_duplicate_tree_units_defensively():
     # Same identity passed twice into the core -> still one usable unit.
     t = m.TreeUnit(submission_message_id="E_001", identity="https://x/tree02.jpg")
     dup = m.TreeUnit(submission_message_id="E_001", identity="https://x/tree02.jpg")
-    pairs, un = m.compute_allocations(
-        [_qr("Q1", "a@x.com"), _qr("Q2", "b@x.com")], [t, dup], []
-    )
+    pairs, un = m.compute_allocations([_qr("Q1", "a@x.com"), _qr("Q2", "b@x.com")], [t, dup], [])
     assert len([p for p in pairs if p.kind == "tree"]) == 1
     assert [q.qr_code for q in un] == ["Q2"]

@@ -36,7 +36,9 @@ def test_tampered_body_fails_cleanly():
 
 def test_missing_separator_raises():
     with pytest.raises(v.VerificationError):
-        v.verify("[SOME EVENT]\nno separator here\nMy Digital Signature: x\nRequest Transaction ID: y")
+        v.verify(
+            "[SOME EVENT]\nno separator here\nMy Digital Signature: x\nRequest Transaction ID: y"
+        )
 
 
 def test_missing_signature_headers_raises():

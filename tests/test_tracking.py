@@ -21,13 +21,16 @@ def _b64(s: str) -> str:  # urlsafe, padding stripped (as real tracking links ar
 
 def test_newsletter_open_redirects_to_logo_and_records(monkeypatch):
     calls = {}
-    monkeypatch.setattr(newsletter_emails, "record_open",
-                        lambda mid, recipient_email=None: calls.update(mid=mid, r=recipient_email) or True)
+    monkeypatch.setattr(
+        newsletter_emails,
+        "record_open",
+        lambda mid, recipient_email=None: calls.update(mid=mid, r=recipient_email) or True,
+    )
     resp = client.get(f"/newsletter/open.gif?mid=abc-123&r={_b64('Foo@Bar.com')}")
     assert resp.status_code == 302
     assert resp.headers["location"] == LOGO
     assert "no-store" in resp.headers["cache-control"]
-    assert calls == {"mid": "abc-123", "r": "Foo@Bar.com"}   # recipient b64-decoded
+    assert calls == {"mid": "abc-123", "r": "Foo@Bar.com"}  # recipient b64-decoded
 
 
 def test_newsletter_click_redirects_to_target(monkeypatch):
@@ -55,8 +58,11 @@ def test_newsletter_click_missing_to_falls_back(monkeypatch):
 
 def test_email_agent_open_records_tid(monkeypatch):
     calls = {}
-    monkeypatch.setattr(email_agent_drafts, "record_open",
-                        lambda tid, recipient_email=None: calls.update(tid=tid) or True)
+    monkeypatch.setattr(
+        email_agent_drafts,
+        "record_open",
+        lambda tid, recipient_email=None: calls.update(tid=tid) or True,
+    )
     resp = client.get("/email_agent/open.gif?tid=sugg-9")
     assert resp.status_code == 302
     assert resp.headers["location"] == LOGO
@@ -74,7 +80,8 @@ def test_email_agent_click_redirects(monkeypatch):
 def test_sheet_error_never_breaks_redirect(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("sheets down / no credential")
+
     monkeypatch.setattr(newsletter_emails, "record_open", boom)
     resp = client.get("/newsletter/open.gif?mid=whatever")
-    assert resp.status_code == 302          # still redirects despite the sheet error
+    assert resp.status_code == 302  # still redirects despite the sheet error
     assert resp.headers["location"] == LOGO

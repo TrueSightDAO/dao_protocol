@@ -13,16 +13,28 @@ from truesight_dao_client.server.services import stripe_client
 
 client = TestClient(create_app(), follow_redirects=False)
 
-_MINTED = {"qr_code": "QR1", "status": "MINTED", "landing_page": "https://agroverse.shop/p/qr1",
-           "Currency": "Ceremonial Cacao", "Price": "25", "farm name": "Oscar", "state": "Bahia",
-           "country": "Brazil", "Year": "2024", "Product Image": "https://img/x.jpg"}
+_MINTED = {
+    "qr_code": "QR1",
+    "status": "MINTED",
+    "landing_page": "https://agroverse.shop/p/qr1",
+    "Currency": "Ceremonial Cacao",
+    "Price": "25",
+    "farm name": "Oscar",
+    "state": "Bahia",
+    "country": "Brazil",
+    "Year": "2024",
+    "Product Image": "https://img/x.jpg",
+}
 _SAMPLE = {**_MINTED, "status": "SAMPLE"}
 
 # A tree-assigned bag QR: the sheet's landing_page still points at the shop
 # (with the legacy ``www.`` host) but the status means "lineage lookup", so the
 # scan must resolve to the DAO provenance page instead.
-_ASSIGNED = {**_MINTED, "status": "ASSIGNED_TO_TREE",
-             "landing_page": "https://www.agroverse.shop/shipments/agl4"}
+_ASSIGNED = {
+    **_MINTED,
+    "status": "ASSIGNED_TO_TREE",
+    "landing_page": "https://www.agroverse.shop/shipments/agl4",
+}
 
 
 def test_missing_qr_code_400():
@@ -30,7 +42,9 @@ def test_missing_qr_code_400():
 
 
 def test_format_json_returns_lookup(monkeypatch):
-    monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: {"qr_code": c, "status": "MINTED", "landing_page": "x"})
+    monkeypatch.setattr(
+        qr_code_lookup, "lookup", lambda c: {"qr_code": c, "status": "MINTED", "landing_page": "x"}
+    )
     r = client.get("/qr-code-check?qr_code=QR1&format=json")
     assert r.status_code == 200 and r.json()["status"] == "MINTED"
 
@@ -52,9 +66,11 @@ def test_sample_redirects_to_landing(monkeypatch):
 def test_minted_creates_session_and_redirects(monkeypatch):
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: _MINTED)
     captured = {}
+
     def fake_create(qr, product_data, cents, success_url, cancel_url):
         captured.update(cents=cents, name=product_data["name"], success=success_url)
         return SimpleNamespace(url="https://checkout.stripe.com/pay")
+
     monkeypatch.setattr(stripe_client, "create_qr_checkout_session", fake_create)
     r = client.get("/qr-code-check?qr_code=QR1")
     assert r.status_code == 302
@@ -72,38 +88,53 @@ def test_minted_no_stripe_is_502(monkeypatch):
 def _paid_session(qr="QR1"):
     charge = SimpleNamespace(amount=2500, balance_transaction="bt_1")
     return SimpleNamespace(
-        payment_status="paid", metadata={"qr_code": qr},
+        payment_status="paid",
+        metadata={"qr_code": qr},
         payment_intent=SimpleNamespace(charges=SimpleNamespace(data=[charge])),
-        customer_details={"email": "buyer@example.com"}, customer_email=None, created=1700000000,
+        customer_details={"email": "buyer@example.com"},
+        customer_email=None,
+        created=1700000000,
     )
 
 
 def test_session_reconcile_marks_sold_and_enqueues_inventory_snapshot(monkeypatch):
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: _MINTED)
     monkeypatch.setattr(stripe_client, "retrieve_session_with_charges", lambda sid: _paid_session())
-    monkeypatch.setattr(stripe_client, "retrieve_balance_transaction", lambda bt: SimpleNamespace(fee=30))
+    monkeypatch.setattr(
+        stripe_client, "retrieve_balance_transaction", lambda bt: SimpleNamespace(fee=30)
+    )
     monkeypatch.setattr(qr_code_sales, "already_recorded", lambda c: False)
-    rec = {}; snapped = {"n": 0}
-    monkeypatch.setattr(qr_code_sales, "mark_sold_and_record",
-                        lambda *a, **k: rec.update(args=a) or {"ok": True})
-    monkeypatch.setattr(route.inventory_snapshot, "publish",
-                        lambda: snapped.update(n=snapped["n"] + 1) or True)
+    rec = {}
+    snapped = {"n": 0}
+    monkeypatch.setattr(
+        qr_code_sales, "mark_sold_and_record", lambda *a, **k: rec.update(args=a) or {"ok": True}
+    )
+    monkeypatch.setattr(
+        route.inventory_snapshot, "publish", lambda: snapped.update(n=snapped["n"] + 1) or True
+    )
     r = client.get("/qr-code-check?qr_code=QR1&session_id=cs_test_1")
     assert r.status_code == 302
     assert "status=SOLD" in r.headers["location"]
     # net = (2500-30)/100 = 24.7, fee=0.3, total=25.0 → passed positionally
     assert rec["args"][2] == 24.7 and rec["args"][4] == 25.0
-    assert snapped["n"] == 1, "inventory snapshot must be enqueued after a successful reconcile (Rails parity)"
+    assert snapped["n"] == 1, (
+        "inventory snapshot must be enqueued after a successful reconcile (Rails parity)"
+    )
 
 
 def test_session_reconcile_succeeds_when_inventory_snapshot_raises(monkeypatch):
     # The snapshot enqueue is best-effort: a failure must not break the SOLD redirect.
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: _MINTED)
     monkeypatch.setattr(stripe_client, "retrieve_session_with_charges", lambda sid: _paid_session())
-    monkeypatch.setattr(stripe_client, "retrieve_balance_transaction", lambda bt: SimpleNamespace(fee=30))
+    monkeypatch.setattr(
+        stripe_client, "retrieve_balance_transaction", lambda bt: SimpleNamespace(fee=30)
+    )
     monkeypatch.setattr(qr_code_sales, "already_recorded", lambda c: False)
     monkeypatch.setattr(qr_code_sales, "mark_sold_and_record", lambda *a, **k: {"ok": True})
-    def boom(): raise RuntimeError("GAS down")
+
+    def boom():
+        raise RuntimeError("GAS down")
+
     monkeypatch.setattr(route.inventory_snapshot, "publish", boom)
     r = client.get("/qr-code-check?qr_code=QR1&session_id=cs_test_1")
     assert r.status_code == 302 and "status=SOLD" in r.headers["location"]
@@ -112,9 +143,11 @@ def test_session_reconcile_succeeds_when_inventory_snapshot_raises(monkeypatch):
 def test_session_reconcile_handles_stripeobject_metadata(monkeypatch):
     """Regression: stripe>=7 metadata is a StripeObject with NO .get() — must not 500.
     (Production failure 2026-08-27: KeyError: 'get' -> HTTP 500 on checkout.)"""
+
     class FakeStripeObject:
         def __init__(self, **kw):
             self.__dict__.update(kw)
+
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: _MINTED)
     charge = SimpleNamespace(amount=500, balance_transaction="bt_1")
     session = FakeStripeObject(
@@ -126,11 +159,14 @@ def test_session_reconcile_handles_stripeobject_metadata(monkeypatch):
         created=1700000000,
     )
     monkeypatch.setattr(stripe_client, "retrieve_session_with_charges", lambda sid: session)
-    monkeypatch.setattr(stripe_client, "retrieve_balance_transaction", lambda bt: SimpleNamespace(fee=52))
+    monkeypatch.setattr(
+        stripe_client, "retrieve_balance_transaction", lambda bt: SimpleNamespace(fee=52)
+    )
     monkeypatch.setattr(qr_code_sales, "already_recorded", lambda c: False)
     rec = {}
-    monkeypatch.setattr(qr_code_sales, "mark_sold_and_record",
-                        lambda *a, **k: rec.update(args=a) or {"ok": True})
+    monkeypatch.setattr(
+        qr_code_sales, "mark_sold_and_record", lambda *a, **k: rec.update(args=a) or {"ok": True}
+    )
     r = client.get("/qr-code-check?qr_code=QR1&session_id=cs_test_1")
     assert r.status_code == 302, r.text
     assert "status=SOLD" in r.headers["location"]
@@ -140,7 +176,8 @@ def test_session_reconcile_handles_stripeobject_metadata(monkeypatch):
 
 def test_session_unpaid_is_400(monkeypatch):
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: _MINTED)
-    s = _paid_session(); s.payment_status = "unpaid"
+    s = _paid_session()
+    s.payment_status = "unpaid"
     monkeypatch.setattr(stripe_client, "retrieve_session_with_charges", lambda sid: s)
     assert client.get("/qr-code-check?qr_code=QR1&session_id=cs_x").status_code == 400
 
@@ -162,7 +199,9 @@ def test_assigned_to_tree_redirects_to_provenance(monkeypatch):
 
 
 def test_assigned_to_tree_case_insensitive(monkeypatch):
-    monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: {**_ASSIGNED, "status": "assigned_to_tree"})
+    monkeypatch.setattr(
+        qr_code_lookup, "lookup", lambda c: {**_ASSIGNED, "status": "assigned_to_tree"}
+    )
     r = client.get("/qr-code-check?qr_code=QR1")
     assert r.status_code == 302
     assert r.headers["location"] == "https://truesight.me/qr/?id=QR1"

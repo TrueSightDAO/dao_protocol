@@ -34,9 +34,7 @@ def _run(monkeypatch, **kw):
     monkeypatch.setenv("PRIVATE_KEY", "priv")
     monkeypatch.setattr(ping_sophia, "load_private_key", lambda k: object())
     monkeypatch.setattr(ping_sophia, "sign_payload", lambda key, canon: "sig:" + canon)
-    ping_sophia.ping(
-        "hello", session_id="s1", url="http://x/chat-blocking", timeout=5, **kw
-    )
+    ping_sophia.ping("hello", session_id="s1", url="http://x/chat-blocking", timeout=5, **kw)
     return captured
 
 

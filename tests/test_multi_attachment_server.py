@@ -70,9 +70,7 @@ def test_single_file_single_url_back_compat(monkeypatch):
     )
     text = "x https://github.com/TrueSightDAO/.github/blob/main/assets/only.pdf"
     assert github_upload.upload_all_if_referenced(text, [("only.pdf", b"B")]) is True
-    assert seen == [
-        "https://api.github.com/repos/TrueSightDAO/.github/contents/assets/only.pdf"
-    ]
+    assert seen == ["https://api.github.com/repos/TrueSightDAO/.github/contents/assets/only.pdf"]
 
 
 def test_more_files_than_urls_fails(monkeypatch):
@@ -84,10 +82,7 @@ def test_more_files_than_urls_fails(monkeypatch):
         github_upload.requests, "put", lambda *a, **k: SimpleNamespace(status_code=201)
     )
     text = "only one https://github.com/TrueSightDAO/.github/blob/main/assets/one.pdf"
-    assert (
-        github_upload.upload_all_if_referenced(text, [("a", b"1"), ("b", b"2")])
-        is False
-    )
+    assert github_upload.upload_all_if_referenced(text, [("a", b"1"), ("b", b"2")]) is False
 
 
 def test_no_url_or_pat_is_false(monkeypatch):
@@ -95,9 +90,7 @@ def test_no_url_or_pat_is_false(monkeypatch):
     assert github_upload.upload_all_if_referenced("no url", [("a", b"1")]) is False
     monkeypatch.setattr(github_upload, "get_settings", lambda: _settings_pat(""))
     assert (
-        github_upload.upload_all_if_referenced(
-            "https://github.com/o/r/blob/main/p", [("a", b"1")]
-        )
+        github_upload.upload_all_if_referenced("https://github.com/o/r/blob/main/p", [("a", b"1")])
         is False
     )
 
@@ -106,14 +99,10 @@ def test_no_url_or_pat_is_false(monkeypatch):
 
 
 def test_route_single_attachment_unchanged(monkeypatch):
-    monkeypatch.setattr(
-        github_upload, "upload_if_referenced", lambda text, b, fn=None: True
-    )
+    monkeypatch.setattr(github_upload, "upload_if_referenced", lambda text, b, fn=None: True)
     r = client.post(
         "/dao/submit_contribution",
-        data={
-            "text": "see https://github.com/TrueSightDAO/.github/blob/main/assets/x.pdf"
-        },
+        data={"text": "see https://github.com/TrueSightDAO/.github/blob/main/assets/x.pdf"},
         files={"attachment": ("x.pdf", b"bytes", "application/pdf")},
     )
     assert r.status_code == 200

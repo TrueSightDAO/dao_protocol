@@ -25,17 +25,13 @@ def _route_for(tag):
 
 def test_currency_definition_routes_to_definition_handler():
     targets, enqueue = _route_for("[CURRENCY DEFINITION EVENT]")
-    assert targets == [
-        ("CURRENCY_DEFINITION", "processCurrencyDefinitionsFromTelegramChatLogs")
-    ]
+    assert targets == [("CURRENCY_DEFINITION", "processCurrencyDefinitionsFromTelegramChatLogs")]
     assert enqueue is False
 
 
 def test_currency_conversion_routes_to_conversion_handler():
     targets, enqueue = _route_for("[CURRENCY CONVERSION EVENT]")
-    assert targets == [
-        ("CURRENCY_CONVERSION_PROCESSING", "parseAndProcessCurrencyConversionLogs")
-    ]
+    assert targets == [("CURRENCY_CONVERSION_PROCESSING", "parseAndProcessCurrencyConversionLogs")]
     assert enqueue is False
 
 
@@ -48,9 +44,7 @@ def test_currency_tags_are_not_conflated():
 
 
 def test_dispatch_event_fires_definition_webhook(monkeypatch):
-    monkeypatch.setenv(
-        "DAO_PROTOCOL_WEBHOOK_CURRENCY_DEFINITION", "https://example.test/exec"
-    )
+    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_CURRENCY_DEFINITION", "https://example.test/exec")
     seen = {}
     monkeypatch.setattr(
         dispatch.webhook_trigger,
@@ -65,14 +59,10 @@ def test_dispatch_event_fires_definition_webhook(monkeypatch):
 
 
 def test_definition_event_does_not_enqueue_inventory_snapshot(monkeypatch):
-    monkeypatch.setenv(
-        "DAO_PROTOCOL_WEBHOOK_CURRENCY_DEFINITION", "https://example.test/exec"
-    )
+    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_CURRENCY_DEFINITION", "https://example.test/exec")
     called = {}
     monkeypatch.setattr(dispatch.webhook_trigger, "trigger", lambda *a, **k: True)
-    monkeypatch.setattr(
-        dispatch.inventory_snapshot, "publish", lambda: called.update(p=True)
-    )
+    monkeypatch.setattr(dispatch.inventory_snapshot, "publish", lambda: called.update(p=True))
     dispatch.dispatch_event("[CURRENCY DEFINITION EVENT]\n- Currency: X")
     assert called.get("p") is None
 
@@ -83,9 +73,7 @@ def test_routing_table_is_well_formed():
         assert isinstance(enqueue, bool)
         assert targets, "every route needs at least one target"
         for target in targets:
-            assert isinstance(target, tuple) and len(target) == 2, (
-                f"bad target {target!r}"
-            )
+            assert isinstance(target, tuple) and len(target) == 2, f"bad target {target!r}"
             env_key, action = target
             assert isinstance(env_key, str) and env_key
             assert isinstance(action, str) and action

@@ -104,10 +104,7 @@ def test_signed_request_returns_golden_token(monkeypatch):
 
 def test_golden_token_matches_blind_index():
     """The pinned vector must agree with the blind-index helper itself."""
-    assert (
-        blind_index.compute_owner_email_hash(GOLDEN_EMAIL, GOLDEN_PEPPER)
-        == GOLDEN_TOKEN
-    )
+    assert blind_index.compute_owner_email_hash(GOLDEN_EMAIL, GOLDEN_PEPPER) == GOLDEN_TOKEN
 
 
 def test_accepts_form_body(monkeypatch):
@@ -157,9 +154,7 @@ def test_empty_body_is_rejected(monkeypatch):
 def test_tampered_payload_is_rejected(monkeypatch):
     """Signed for buyer@, then edited to request attacker@ -> signature no longer matches."""
     _ok_env(monkeypatch)
-    r = client.post(
-        "/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, tamper=True)}
-    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, tamper=True)})
     assert r.status_code == 401
 
 
@@ -206,9 +201,7 @@ def test_email_is_taken_from_signed_payload_not_body(monkeypatch):
 def test_email_compare_is_case_insensitive(monkeypatch):
     _use_pepper(monkeypatch, GOLDEN_PEPPER)
     _signer(monkeypatch, email="buyer@example.com")
-    r = client.post(
-        "/dao/my-trees-hash", json={"text": _signed_text("BUYER@Example.COM")}
-    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text("BUYER@Example.COM")})
     assert r.status_code == 200, r.text
     assert r.json()["token"] == GOLDEN_TOKEN
 
@@ -217,9 +210,7 @@ def test_gmail_dots_are_not_stripped(monkeypatch):
     """Deliberate: no Gmail dot/plus folding, so the exact checkout address is required."""
     _use_pepper(monkeypatch, GOLDEN_PEPPER)
     _signer(monkeypatch, email="buyer@example.com")
-    r = client.post(
-        "/dao/my-trees-hash", json={"text": _signed_text("buy.er@example.com")}
-    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text("buy.er@example.com")})
     assert r.status_code == 403
 
 
@@ -229,9 +220,7 @@ def test_gmail_dots_are_not_stripped(monkeypatch):
 def test_stale_timestamp_is_rejected(monkeypatch):
     _ok_env(monkeypatch)
     old = datetime.now(timezone.utc) - timedelta(minutes=30)
-    r = client.post(
-        "/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, ts=old)}
-    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, ts=old)})
     assert r.status_code == 401
     assert "token" not in r.json()
 
@@ -239,18 +228,14 @@ def test_stale_timestamp_is_rejected(monkeypatch):
 def test_future_timestamp_is_rejected(monkeypatch):
     _ok_env(monkeypatch)
     future = datetime.now(timezone.utc) + timedelta(minutes=30)
-    r = client.post(
-        "/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, ts=future)}
-    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, ts=future)})
     assert r.status_code == 401
 
 
 def test_timestamp_inside_window_is_accepted(monkeypatch):
     _ok_env(monkeypatch)
     recent = datetime.now(timezone.utc) - timedelta(minutes=2)
-    r = client.post(
-        "/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, ts=recent)}
-    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL, ts=recent)})
     assert r.status_code == 200, r.text
 
 
@@ -258,9 +243,7 @@ def test_timestamp_inside_window_is_accepted(monkeypatch):
 
 
 def test_fails_closed_without_pepper(monkeypatch):
-    monkeypatch.setattr(
-        dao_module, "get_settings", lambda: SimpleNamespace(owner_email_pepper="")
-    )
+    monkeypatch.setattr(dao_module, "get_settings", lambda: SimpleNamespace(owner_email_pepper=""))
     _signer(monkeypatch)
     r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL)})
     assert r.status_code == 503

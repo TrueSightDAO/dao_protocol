@@ -128,6 +128,29 @@ def update_cell(spreadsheet_id: str, a1_range: str, value, key_path: str | None 
     )
 
 
+def update_cell_raw(spreadsheet_id: str, a1_range: str, value, key_path: str | None = None) -> dict:
+    """Write one cell as LITERAL TEXT (`valueInputOption=RAW`).
+
+    The Sheets API equivalent of the Apps Script ``setNumberFormat('@')`` guard: RAW
+    stores the string verbatim, where USER_ENTERED would parse it. Needed for audit
+    cells that hold a comma-joined list of row numbers -- '3298,3299' is otherwise read
+    as the number 32983299 under en-US thousands-separator rules and the audit row stops
+    pointing at recoverable line numbers (tokenomics CurrencyConversion.js:510-516).
+    """
+    return (
+        sheets_service(key_path)
+        .spreadsheets()
+        .values()
+        .update(
+            spreadsheetId=spreadsheet_id,
+            range=a1_range,
+            valueInputOption="RAW",
+            body={"values": [[value]]},
+        )
+        .execute()
+    )
+
+
 def append_row(
     spreadsheet_id: str, a1_range: str, row_values: list, key_path: str | None = None
 ) -> dict:

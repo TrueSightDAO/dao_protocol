@@ -113,9 +113,7 @@ def registry(monkeypatch):
 
 def test_owner_may_set_guardian_email(registry):
     registry(_record())
-    validators.qr_update_ownership_gate(
-        {"QR Code": QR, "Tree Guardian Email": GUARDIAN}, OWNER
-    )
+    validators.qr_update_ownership_gate({"QR Code": QR, "Tree Guardian Email": GUARDIAN}, OWNER)
 
 
 def test_owner_email_comparison_is_case_and_whitespace_insensitive(registry):
@@ -182,9 +180,7 @@ def test_name_only_update_is_gated_without_the_email_label(registry):
 
 def test_owner_may_set_guardian_name(registry):
     registry(_record())
-    validators.qr_update_ownership_gate(
-        {"QR Code": QR, "Tree Guardian Name": GUARDIAN_NAME}, OWNER
-    )
+    validators.qr_update_ownership_gate({"QR Code": QR, "Tree Guardian Name": GUARDIAN_NAME}, OWNER)
 
 
 def test_stranger_may_not_set_guardian_name(registry):
@@ -261,9 +257,7 @@ def test_missing_qr_code_is_rejected(registry):
 def test_record_without_owner_email_is_rejected(registry):
     registry(_record(**{"Owner Email": ""}))
     with pytest.raises(ValueError, match="no Owner Email recorded"):
-        validators.qr_update_ownership_gate(
-            {"QR Code": QR, "Tree Guardian Email": GUARDIAN}, OWNER
-        )
+        validators.qr_update_ownership_gate({"QR Code": QR, "Tree Guardian Email": GUARDIAN}, OWNER)
 
 
 def test_registry_outage_fails_open(registry):

@@ -56,9 +56,7 @@ def test_get_403_then_200_recovers(monkeypatch):
 
 
 def test_get_403_persistent_falls_through_to_put(monkeypatch):
-    monkeypatch.setattr(
-        github_upload.requests, "get", lambda *a, **k: _resp(403, "forbidden")
-    )
+    monkeypatch.setattr(github_upload.requests, "get", lambda *a, **k: _resp(403, "forbidden"))
     seen = {}
 
     def fake_put(url, **k):
@@ -84,9 +82,7 @@ def test_put_422_sha_is_already_present(monkeypatch):
 
 def test_put_403_persistent_is_false(monkeypatch):
     monkeypatch.setattr(github_upload.requests, "get", lambda *a, **k: _resp(404))
-    monkeypatch.setattr(
-        github_upload.requests, "put", lambda *a, **k: _resp(403, "forbidden")
-    )
+    monkeypatch.setattr(github_upload.requests, "put", lambda *a, **k: _resp(403, "forbidden"))
     assert _put() is False
 
 

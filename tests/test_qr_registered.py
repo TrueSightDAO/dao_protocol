@@ -1,4 +1,5 @@
 """Tests for the registry-based QR validator (replaces _QR_CODE_PATTERN)."""
+
 from __future__ import annotations
 
 import pytest
@@ -15,23 +16,17 @@ def _clear_cache():
 
 def test_accepts_paulo_family_that_old_regex_rejected(monkeypatch):
     """2024PAULO_20251036 has no trailing _seq -- the old regex rejected it."""
-    monkeypatch.setattr(
-        v, "_fetch_qr_registry", lambda c: {"qr_code": c, "status": "MINTED"}
-    )
+    monkeypatch.setattr(v, "_fetch_qr_registry", lambda c: {"qr_code": c, "status": "MINTED"})
     v.qr_code_registered("2024PAULO_20251036")  # must not raise
 
 
 def test_accepts_classic_family(monkeypatch):
-    monkeypatch.setattr(
-        v, "_fetch_qr_registry", lambda c: {"qr_code": c, "status": "MINTED"}
-    )
+    monkeypatch.setattr(v, "_fetch_qr_registry", lambda c: {"qr_code": c, "status": "MINTED"})
     v.qr_code_registered("2024OSCAR_20260121_32")
 
 
 def test_accepts_opaque_families(monkeypatch):
-    monkeypatch.setattr(
-        v, "_fetch_qr_registry", lambda c: {"qr_code": c, "status": "MINTED"}
-    )
+    monkeypatch.setattr(v, "_fetch_qr_registry", lambda c: {"qr_code": c, "status": "MINTED"})
     for code in ("PLEDGE_20261128_3b21a4a2", "LA_CC_0007", "MORRO_BAY_12", "SFTF_3"):
         v.qr_code_registered(code)
 

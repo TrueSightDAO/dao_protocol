@@ -65,9 +65,7 @@ def wired(monkeypatch):
         return _Session()
 
     monkeypatch.setattr(shop_checkout.easypost_service, "calculate_usps_rates", fake_rates)
-    monkeypatch.setattr(
-        shop_checkout.stripe_client, "create_shop_checkout_session", fake_session
-    )
+    monkeypatch.setattr(shop_checkout.stripe_client, "create_shop_checkout_session", fake_session)
     return seen
 
 
@@ -105,9 +103,7 @@ def test_no_rates_refuses_and_never_calls_stripe(wired, monkeypatch):
     # monkeypatch, NOT a bare assignment: `shop_checkout.easypost_service` is the same
     # module object `routes/shipping.py` imports, so assigning directly would clobber
     # it for the rest of the pytest session and break test_shipping.py.
-    monkeypatch.setattr(
-        shop_checkout.easypost_service, "calculate_usps_rates", lambda **kw: []
-    )
+    monkeypatch.setattr(shop_checkout.easypost_service, "calculate_usps_rates", lambda **kw: [])
     r = _post(shippingAddress={})
     assert r.status_code == 400
     assert wired["stripe"] is None
@@ -186,9 +182,7 @@ def test_stripe_exception_is_502(wired, monkeypatch):
     def boom(**kw):
         raise RuntimeError("card declined upstream")
 
-    monkeypatch.setattr(
-        shop_checkout.stripe_client, "create_shop_checkout_session", boom
-    )
+    monkeypatch.setattr(shop_checkout.stripe_client, "create_shop_checkout_session", boom)
     r = _post()
     assert r.status_code == 502
     assert "card declined upstream" in r.json()["error"]

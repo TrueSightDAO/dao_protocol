@@ -11,22 +11,26 @@ from truesight_dao_client.server.routes import shipping
 
 client = TestClient(create_app())
 
-_ADDR_JSON = json.dumps({
-    "address": "742 Evergreen Terrace",
-    "city": "Springfield",
-    "state": "OR",
-    "zip": "97477",
-    "country": "US",
-})
-
-_CANNED = [{
-    "shipping_rate_data": {
-        "type": "fixed_amount",
-        "fixed_amount": {"amount": 850, "currency": "usd"},
-        "display_name": "Priority Mail - USPS",
-        "delivery_estimate": {"minimum": {"value": 2}, "maximum": {"value": 3}},
+_ADDR_JSON = json.dumps(
+    {
+        "address": "742 Evergreen Terrace",
+        "city": "Springfield",
+        "state": "OR",
+        "zip": "97477",
+        "country": "US",
     }
-}]
+)
+
+_CANNED = [
+    {
+        "shipping_rate_data": {
+            "type": "fixed_amount",
+            "fixed_amount": {"amount": 850, "currency": "usd"},
+            "display_name": "Priority Mail - USPS",
+            "delivery_estimate": {"minimum": {"value": 2}, "maximum": {"value": 3}},
+        }
+    }
+]
 
 
 def test_missing_weight_is_error():
@@ -71,9 +75,15 @@ def test_empty_rates_is_error(monkeypatch):
 
 def test_shipping_address_json_drives_destination(monkeypatch):
     captured = {}
-    monkeypatch.setattr(shipping.easypost_service, "calculate_usps_rates",
-                        lambda **k: captured.update(k) or _CANNED)
-    addr = {"address": "742 Evergreen Terrace", "city": "Springfield", "state": "OR", "zip": "97477"}
+    monkeypatch.setattr(
+        shipping.easypost_service, "calculate_usps_rates", lambda **k: captured.update(k) or _CANNED
+    )
+    addr = {
+        "address": "742 Evergreen Terrace",
+        "city": "Springfield",
+        "state": "OR",
+        "zip": "97477",
+    }
     client.get(f"/agroverse_shop/shipping_rates?weightOz=12&shippingAddress={json.dumps(addr)}")
     assert captured["to_address"]["line1"] == "742 Evergreen Terrace"
     assert captured["to_address"]["postal_code"] == "97477"

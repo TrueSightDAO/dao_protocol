@@ -20,15 +20,11 @@ from truesight_dao_client.modules.report_ai_agent_contribution import (
 
 
 def test_pull_request_url_is_valid():
-    assert _is_valid_evidence_url(
-        "https://github.com/TrueSightDAO/dao_client/pull/42"
-    )
+    assert _is_valid_evidence_url("https://github.com/TrueSightDAO/dao_client/pull/42")
 
 
 def test_pull_request_url_with_trailing_slash_is_valid():
-    assert _is_valid_evidence_url(
-        "https://github.com/TrueSightDAO/dao_client/pull/42/"
-    )
+    assert _is_valid_evidence_url("https://github.com/TrueSightDAO/dao_client/pull/42/")
 
 
 def test_commit_url_full_sha_is_valid():
@@ -60,25 +56,25 @@ def test_commits_listing_url_is_invalid():
 
 
 def test_non_truesightdao_org_is_invalid():
-    assert not _is_valid_evidence_url(
-        "https://github.com/someoneelse/dao_client/commit/347a8b0"
-    )
+    assert not _is_valid_evidence_url("https://github.com/someoneelse/dao_client/commit/347a8b0")
 
 
 def test_non_github_host_is_invalid():
-    assert not _is_valid_evidence_url(
-        "https://gitlab.com/TrueSightDAO/dao_client/commit/347a8b0"
-    )
+    assert not _is_valid_evidence_url("https://gitlab.com/TrueSightDAO/dao_client/commit/347a8b0")
 
 
 def test_main_rejects_when_no_pr_or_commit_given(capsys):
     with pytest.raises(SystemExit):
         main(
             [
-                "--title", "t",
-                "--body", "b",
-                "--type", "Time (Minutes)",
-                "--minutes", "10",
+                "--title",
+                "t",
+                "--body",
+                "b",
+                "--type",
+                "Time (Minutes)",
+                "--minutes",
+                "10",
             ]
         )
     assert "At least one --pr URL is required" in capsys.readouterr().err
@@ -88,11 +84,16 @@ def test_main_rejects_invalid_evidence_url(capsys):
     with pytest.raises(SystemExit):
         main(
             [
-                "--title", "t",
-                "--body", "b",
-                "--type", "Time (Minutes)",
-                "--minutes", "10",
-                "--pr", "https://github.com/TrueSightDAO/dao_client/issues/1",
+                "--title",
+                "t",
+                "--body",
+                "b",
+                "--type",
+                "Time (Minutes)",
+                "--minutes",
+                "10",
+                "--pr",
+                "https://github.com/TrueSightDAO/dao_client/issues/1",
             ]
         )
     assert "Invalid --pr" in capsys.readouterr().err

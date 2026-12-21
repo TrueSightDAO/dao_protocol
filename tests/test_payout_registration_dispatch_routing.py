@@ -72,9 +72,7 @@ def test_payout_event_routing_does_not_match_registration_text():
 
 def test_payout_registration_dedicated_env_key_overrides_fallback(monkeypatch):
     """A dedicated env var wins over the shared-deployment fallback when both are set."""
-    monkeypatch.setenv(
-        "DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec"
-    )
+    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec")
     monkeypatch.setenv(
         "DAO_PROTOCOL_WEBHOOK_PAYOUT_REGISTRATION_PROCESSING", "https://own.test/exec"
     )
@@ -83,19 +81,13 @@ def test_payout_registration_dedicated_env_key_overrides_fallback(monkeypatch):
 
 def test_payout_registration_falls_back_to_shared_deployment(monkeypatch):
     """With no dedicated env var, registration reuses the payout deployment URL."""
-    monkeypatch.delenv(
-        "DAO_PROTOCOL_WEBHOOK_PAYOUT_REGISTRATION_PROCESSING", raising=False
-    )
-    monkeypatch.setenv(
-        "DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec"
-    )
+    monkeypatch.delenv("DAO_PROTOCOL_WEBHOOK_PAYOUT_REGISTRATION_PROCESSING", raising=False)
+    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec")
     assert dispatch._webhook_url(ENV_KEY) == "https://shared.test/exec"
 
 
 def test_payout_registration_fires_webhook(monkeypatch):
-    monkeypatch.setenv(
-        "DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec"
-    )
+    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec")
     seen = {}
     monkeypatch.setattr(
         dispatch.webhook_trigger,
@@ -110,15 +102,9 @@ def test_payout_registration_fires_webhook(monkeypatch):
 
 
 def test_payout_registration_does_not_enqueue_inventory_snapshot(monkeypatch):
-    monkeypatch.setenv(
-        "DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec"
-    )
+    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_PAYOUT_PROCESSING", "https://shared.test/exec")
     called = {}
     monkeypatch.setattr(dispatch.webhook_trigger, "trigger", lambda *a, **k: True)
-    monkeypatch.setattr(
-        dispatch.inventory_snapshot, "publish", lambda: called.update(p=True)
-    )
-    dispatch.dispatch_event(
-        "[PAYOUT REGISTRATION]\n- Planting Identity (pk_hash): pk-abc123"
-    )
+    monkeypatch.setattr(dispatch.inventory_snapshot, "publish", lambda: called.update(p=True))
+    dispatch.dispatch_event("[PAYOUT REGISTRATION]\n- Planting Identity (pk_hash): pk-abc123")
     assert called.get("p") is None
