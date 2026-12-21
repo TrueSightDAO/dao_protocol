@@ -292,3 +292,319 @@ def test_dedupe_key_is_the_qr_code():
 def test_chat_row_lookup_returns_none_when_no_row_carries_the_message_id(fake):
     fake.chat = [chat_row(message_id="other"), chat_row(message_id="another")]
     assert im._chat_row_for("Edgar_missing") == (0, None)
+
+
+# --------------------------------------------------------------------------- #
+# phase 2 -- port of processInventoryMovementToLedgers                        #
+# --------------------------------------------------------------------------- #
+
+MOVEMENT_HEADERS = [
+    "Telegram Update ID",
+    "Telegram Chatroom ID",
+    "Telegram Chatroom Name",
+    "Telegram Message ID",
+    "Contributor Name",
+    "Contribution Made",
+    "Status Date",
+    "SENDER NAME",
+    "RECIPIENT NAME",
+    "CURRENCY",
+    "AMOUNT",
+    "LEDGER_NAME",
+    "LEDGER_URL",
+    "STATUS",
+    "RECORD ROWS",
+]
+
+MAIN_URL = f"https://docs.google.com/spreadsheets/d/{im.MAIN_LEDGER_ID}/edit"
+AGL6_URL = "https://docs.google.com/spreadsheets/d/agl6sheetid/edit?gid=1930053694"
+AGL6_ID = "agl6sheetid"
+CONTRIBUTION = "[INVENTORY MOVEMENT] manager name: Val Lapidus"
+
+
+def movement_row(
+    update_id="469027232",
+    sender="Val Lapidus",
+    recipient="Kirsten Ritschel",
+    currency="Cacao Nibs Kraft Pouch",
+    amount="30",
+    ledger_name="offchain",
+    ledger_url=MAIN_URL,
+    status="NEW",
+    contribution=CONTRIBUTION,
+    status_date="20250709",
+):
+    return [
+        update_id,
+        "-1002190388985",
+        "TrueSight DAO",
+        "6354",
+        "kikiscocoa",
+        contribution,
+        status_date,
+        sender,
+        recipient,
+        currency,
+        amount,
+        ledger_name,
+        ledger_url,
+        status,
+        "",
+    ]
+
+
+class FakeBook:
+    """Multi-spreadsheet fake keyed by (spreadsheet id, tab) -- what phase 2 needs."""
+
+    def __init__(self, sheets):
+        self.books = {k: [list(r) for r in v] for k, v in sheets.items()}
+        self.updates: list = []
+
+    quoted_prefix = staticmethod(lambda tab: f"'{tab}'")
+
+    @staticmethod
+    def _split(rng):
+        tab, a1 = rng.split("!")
+        return tab.strip("'"), a1
+
+    def get_values(self, sid, rng):
+        tab, a1 = self._split(rng)
+        if (sid, tab) not in self.books:
+            raise AssertionError(f"unexpected read {sid}/{tab}")
+        rows = self.books[(sid, tab)]
+        if a1.endswith(":A"):
+            return [[r[0] if r else ""] for r in rows]
+        return rows
+
+    def batch_update(self, sid, data):
+        self.updates.append((sid, data))
+        for item in data:
+            tab, a1 = self._split(item["range"])
+            head = a1.split(":")[0]
+            col = ord(head[0]) - 65
+            row = int(head[1:])
+            rows = self.books.setdefault((sid, tab), [])
+            for i, values in enumerate(item["values"]):
+                while len(rows) < row + i:
+                    rows.append([])
+                target = rows[row - 1 + i]
+                while len(target) < col + len(values):
+                    target.append("")
+                for j, value in enumerate(values):
+                    target[col + j] = value
+        return {}
+
+    def tab(self, sid, name):
+        return self.books[(sid, name)]
+
+    def stamps(self):
+        """Only the N/O stamps written back onto the Inventory Movement tab."""
+        return {
+            d["range"].split("!")[1]: d["values"][0][0]
+            for sid, data in self.updates
+            if sid == im.OPS_SHEET_ID
+            for d in data
+        }
+
+
+@pytest.fixture
+def p2(monkeypatch):
+    def build(inventory_rows=None, offchain=None, transactions=None, shipment=None):
+        book = FakeBook(
+            {
+                (im.OPS_SHEET_ID, im.INVENTORY_TAB): [list(MOVEMENT_HEADERS)]
+                + list(inventory_rows or []),
+                (im.MAIN_LEDGER_ID, im.OFFCHAIN_SHEET_NAME): list(
+                    offchain or [["Status Date", "Contribution Made", "Name"]]
+                ),
+                (AGL6_ID, im.AGL_SHEET_NAME): list(
+                    transactions or [["Status Date", "Contribution Made", "Name"]]
+                ),
+                (im.MAIN_LEDGER_ID, im.SHIPMENT_TAB): list(
+                    shipment
+                    or [
+                        [
+                            "Ledger ID",
+                            "Shipment Date",
+                            "",
+                            "",
+                            "",
+                            "",
+                            "",
+                            "",
+                            "",
+                            "",
+                            "",
+                            "Ledger URL",
+                        ]
+                    ]
+                ),
+            }
+        )
+        monkeypatch.setattr(im, "sheets", book)
+        return book
+
+    return build
+
+
+NOW = None  # set lazily to keep the import list short
+
+
+def settle(dry_run=False):
+    from datetime import datetime, timezone
+
+    return im.settle_ledgers(datetime(2026, 12, 21, tzinfo=timezone.utc), dry_run=dry_run)
+
+
+def test_spreadsheet_id_is_extracted_from_a_ledger_url():
+    assert im.spreadsheet_id_from_url(AGL6_URL) == AGL6_ID
+    assert im.spreadsheet_id_from_url("") == ""
+    assert im.spreadsheet_id_from_url("https://agroverse.shop/agl6") == ""
+
+
+def test_a_url_that_already_names_a_spreadsheet_is_returned_untouched(p2):
+    book = p2()
+    assert im.resolve_ledger_url(AGL6_URL) == AGL6_URL
+    assert book.updates == []
+
+
+def test_a_blank_ledger_url_resolves_to_nothing(p2):
+    p2()
+    assert im.resolve_ledger_url("") == ""
+    assert im.resolve_ledger_url(None) == ""
+
+
+def test_the_short_url_is_resolved_through_shipment_ledger_listing_col_ab(p2):
+    short = "https://agroverse.shop/agl6"
+    shipment = [["AGL6"] + [""] * 10 + [short] + [""] * 15 + [AGL6_URL]]
+    p2(shipment=shipment)
+    assert im.resolve_ledger_url(short) == AGL6_URL
+
+
+def test_a_listed_url_with_a_blank_resolved_cell_resolves_to_nothing(p2):
+    short = "https://agroverse.shop/agl6"
+    p2(shipment=[["AGL6"] + [""] * 10 + [short]])
+    assert im.resolve_ledger_url(short) == ""
+
+
+def test_an_unlisted_url_resolves_to_nothing(p2):
+    p2()
+    assert im.resolve_ledger_url("https://agroverse.shop/nope") == ""
+
+
+def test_offchain_movement_books_both_legs_into_the_main_ledger(p2):
+    book = p2(inventory_rows=[movement_row()])
+    plans = settle()
+    assert [p.outcome for p in plans] == ["recorded"]
+    plan = plans[0]
+    assert (plan.spreadsheet_id, plan.sheet_name) == (im.MAIN_LEDGER_ID, im.OFFCHAIN_SHEET_NAME)
+    assert plan.first == 2
+    assert plan.rows == [
+        ["20250709", CONTRIBUTION, "Val Lapidus", -30.0, "Cacao Nibs Kraft Pouch", ""],
+        ["20250709", CONTRIBUTION, "Kirsten Ritschel", 30.0, "Cacao Nibs Kraft Pouch", ""],
+    ]
+    assert book.tab(im.MAIN_LEDGER_ID, im.OFFCHAIN_SHEET_NAME)[1:] == plan.rows
+    assert book.stamps() == {"N2": "PROCESSED", "O2": "2,3"}
+
+
+def test_agl_movement_books_into_the_transactions_tab_with_the_assets_marker(p2):
+    row = movement_row(
+        currency="8 Ounce Package Kraft Pouch - AGL6",
+        amount="11",
+        ledger_name="AGL6",
+        ledger_url=AGL6_URL,
+    )
+    book = p2(inventory_rows=[row])
+    plan = settle()[0]
+    assert (plan.spreadsheet_id, plan.sheet_name) == (AGL6_ID, im.AGL_SHEET_NAME)
+    assert plan.rows == [
+        [
+            "20250709",
+            CONTRIBUTION,
+            "Val Lapidus",
+            -11.0,
+            "8 Ounce Package Kraft Pouch - AGL6",
+            "Assets",
+        ],
+        [
+            "20250709",
+            CONTRIBUTION,
+            "Kirsten Ritschel",
+            11.0,
+            "8 Ounce Package Kraft Pouch - AGL6",
+            "Assets",
+        ],
+    ]
+    assert book.stamps() == {"N2": "PROCESSED", "O2": "2,3"}
+    assert book.updates[0][0] == AGL6_ID
+
+
+def test_an_agl_movement_naming_a_short_url_is_routed_via_the_listing(p2):
+    short = "https://agroverse.shop/agl6"
+    shipment = [["AGL6"] + [""] * 10 + [short] + [""] * 15 + [AGL6_URL]]
+    row = movement_row(ledger_name="AGL6", ledger_url=short)
+    p2(inventory_rows=[row], shipment=shipment)
+    plan = settle()[0]
+    assert (plan.spreadsheet_id, plan.sheet_name) == (AGL6_ID, im.AGL_SHEET_NAME)
+
+
+def test_an_unresolvable_ledger_url_is_stamped_as_an_error(p2):
+    row = movement_row(ledger_name="AGL6", ledger_url="https://agroverse.shop/nope")
+    book = p2(inventory_rows=[row])
+    plan = settle()[0]
+    assert plan.outcome == "error: Could not resolve ledger URL"
+    assert plan.rows == []
+    assert book.stamps() == {"N2": "ERROR: Could not resolve ledger URL"}
+
+
+def test_a_movement_naming_a_ledger_but_no_url_is_stamped_invalid(p2):
+    row = movement_row(ledger_name="AGL6", ledger_url="")
+    book = p2(inventory_rows=[row])
+    plan = settle()[0]
+    assert plan.outcome == "error: Invalid ledger URL"
+    assert book.stamps() == {"N2": "ERROR: Invalid ledger URL"}
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"amount": "0"},
+        {"amount": ""},
+        {"recipient": ""},
+        {"currency": ""},
+        {"update_id": ""},
+    ],
+)
+def test_an_incomplete_row_is_skipped_and_nothing_is_written(p2, override):
+    book = p2(inventory_rows=[movement_row(**override)])
+    plan = settle()[0]
+    assert plan.outcome == "skipped: incomplete row"
+    assert (plan.rows, plan.cells) == ([], {})
+    assert book.updates == []
+
+
+def test_only_new_rows_are_swept(p2):
+    book = p2(
+        inventory_rows=[
+            movement_row(update_id="1", status="PROCESSED"),
+            movement_row(update_id="2", status="NEW"),
+            movement_row(update_id="3", status="ERROR: Processing failed"),
+        ]
+    )
+    plans = settle()
+    assert [p.update_id for p in plans] == ["2"]
+    assert book.stamps() == {"N3": "PROCESSED", "O3": "2,3"}
+
+
+def test_a_dry_run_decides_every_row_but_writes_nothing(p2):
+    book = p2(inventory_rows=[movement_row()])
+    plans = settle(dry_run=True)
+    assert plans[0].outcome == "recorded"
+    assert plans[0].rows[1][3] == 30.0
+    assert book.updates == []
+
+
+def test_an_empty_inventory_tab_settles_nothing(p2):
+    book = p2()
+    assert settle() == []
+    assert book.updates == []
