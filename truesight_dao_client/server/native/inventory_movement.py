@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""[INVENTORY MOVEMENT] handled natively in Edgar (KAN-283) -- SLICE 1 of 2.
+
+Python port of ``processTelegramChatLogs`` in tokenomics
+``google_app_scripts/1wONDeDw.../process_movement_telegram_logs.js``. That action has
+two phases; this module ports PHASE 1 only:
+
+* phase 1 (ported here) -- ``processTelegramChatLogsToInventoryMovement``: scan
+  ``Telegram Chat Logs``, skip rows already recorded, parse the event and append one
+  row per movement to the ``Inventory Movement`` tab;
+* phase 2 (NOT ported -- slice 2) -- ``processInventoryMovementToLedgers``: turn an
+  ``Inventory Movement`` row whose status is ``NEW`` into the offchain transactions /
+  offchain asset location legs and stamp it ``PROCESSED``.
+
+**DO NOT ARM THIS FLOW YET.** ``replaces_actions`` is declared so dispatch stops the
+Apps Script *webhook*, but the ledger legs live in phase 2, so flipping
+``DAO_PROTOCOL_NATIVE_INVENTORY_MOVEMENT`` on before slice 2 merges would record
+movements that never reach a ledger. Two further differences are flagged in the PR.
+
+The dedupe marker (the reason for the claim/release pair): phase 1 builds
+``existingUpdateIds`` from **column A of ``Inventory Movement``** and skips a Telegram
+Chat Logs row whose col A update id is already there. There is NO tracking tab for
+this flow. So:
+
+1. :func:`claim` appends a placeholder row to ``Inventory Movement`` carrying only
+   col A = the update id, BEFORE Edgar appends the intake row, so the cron's
+   ``existingUpdateIds.includes(update_id)`` is already true and it skips the event.
+   The id is written as a NUMBER when numeric, because ``Array.includes`` is strict
+   and Telegram Chat Logs col A is numeric -- a text cell would not match and the
+   cron would process the event a second time;
+2. :func:`handle` resolves the Telegram Chat Logs row from ``ctx.intake.message_id``
+   and completes the claimed row (cols A-N, the exact ``newRow`` the script writes);
+3. :func:`release` blanks that row again so the cron picks the event up.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+
+from ..sheets import base as sheets
+from .base import FlowSpec, IntakeMeta, NativeContext, register
+
+logger = logging.getLogger("dao_protocol.native.inventory_movement")
+
+FLOW = "inventory_movement"
+EVENT_TAG = "[INVENTORY MOVEMENT]"
+GAS_ACTION = "processTelegramChatLogs"
+
+OPS_SHEET_ID = "1qbZZhf-_7xzmDTriaJVWj6OZshyQsFkdsAV8-pyzASQ"
+CHAT_LOGS_TAB = "Telegram Chat Logs"
+INVENTORY_TAB = "Inventory Movement"
+
+MOVEMENT_ROW_WIDTH = 14  # A..N -- the exact newRow the Apps Script appends
+STATUS_NEW = "NEW"
+
+# Telegram Chat Logs column indexes the script copies, 0-based.
+CHAT_UPDATE_ID = 0  # A
+CHAT_ROOM_ID = 1  # B
+CHAT_ROOM_NAME = 2  # C
+CHAT_MESSAGE_ID = 3  # D
+CHAT_CONTRIBUTOR = 4  # E
+CHAT_CONTRIBUTION = 6  # G
+CHAT_STATUS_DATE = 11  # L
+
+_NUMBER = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)")
+
+
+def _q(tab: str) -> str:
+    return sheets.quoted_prefix(tab)
+
+
+# --- parsing (port of processInventoryReport's field extraction) --------------
+
+
+@dataclass
+class InventoryReport:
+    """What one [INVENTORY MOVEMENT] message says (JS: the returned object)."""
+
+    manager_name: str = ""
+    recipient_name: str = ""
+    item: str = ""
+    qr_code: str | None = None
+    quantity: float = 0.0
+    currency: str = ""
+    error: str = ""
+
+
+def _find(lines: list[str], prefix: str) -> str | None:
+    """JS ``lines.find(line => line.startsWith(prefix))``."""
+    for line in lines:
+        if line.startswith(prefix):
+            return line
+    return None
+
+
+def _parse_float(raw: str) -> float:
+    """JS ``parseFloat`` -- leading number, NaN when there is none."""
+    match = _NUMBER.match(raw)
+    return float(match.group(0)) if match else float("nan")
+
+
+def parse(report_text: str | None, qr_currency: str | None = None) -> InventoryReport:
+    """Port of ``processInventoryReport``'s parsing half.
+
+    ``qr_currency`` stands in for the script's ``lookupQRCode(qrCode).currency``:
+    the caller resolves the QR code's currency and passes it in, so this function
+    stays pure. Same error strings, same order of checks, same ``parseFloat``.
+    """
+    if not report_text or not isinstance(report_text, str):
+        return InventoryReport(error="Invalid or empty report text")
+    lines = [line.strip() for line in report_text.split("\n")]
+    if not lines[0].startswith(EVENT_TAG):
+        return InventoryReport(error="Invalid report format: Missing [INVENTORY MOVEMENT] header")
+    manager = _find(lines, "- Manager Name:")
+    recipient = _find(lines, "- Recipient Name:")
+    item = _find(lines, "- Inventory Item:")
+    qr_code = _find(lines, "- QR Code:")
+    quantity_line = _find(lines, "- Quantity:")
+    if not manager or not recipient or not quantity_line:
+        return InventoryReport(error="Invalid report format: Missing required fields")
+
+    report = InventoryReport(
+        manager_name=manager.replace("- Manager Name:", "").strip(),
+        recipient_name=recipient.replace("- Recipient Name:", "").strip(),
+        item=item.replace("- Inventory Item:", "").strip() if item else "",
+        qr_code=qr_code.replace("- QR Code:", "").strip() if qr_code else None,
+        quantity=_parse_float(quantity_line.replace("- Quantity:", "").strip()),
+    )
+    # The QR code's own currency wins over the typed Inventory Item.
+    report.currency = qr_currency or report.item
+    if not report.currency:
+        report.error = "Invalid report format: Missing inventory item or QR code"
+        return report
+    if report.quantity != report.quantity or report.quantity <= 0:
+        report.error = "Invalid quantity: Must be a positive number"
+    return report
+
+
+# --- sheet helpers -------------------------------------------------------------
+
+
+@dataclass
+class Plan:
+    """What one submission writes. Returned in every mode (shadow evidence)."""
+
+    update_id: str = ""
+    chat_row: int | None = None
+    movement_row: int | None = None
+    cells: dict[str, object] = field(default_factory=dict)
+    outcome: str = ""
+
+
+def _update_id_cell(update_id: str) -> object:
+    """Write a numeric update id as a number -- ``Array.includes`` is strict.
+
+    Telegram Chat Logs col A is numeric, so a text cell in ``Inventory Movement``
+    col A would not satisfy the cron's ``existingUpdateIds.includes(updateId)`` and
+    the event would be processed twice.
+    """
+    return int(update_id) if update_id.isdigit() else update_id
+
+
+def _movement_row_for(update_id: str) -> int | None:
+    """1-based row in ``Inventory Movement`` whose col A is ``update_id``, or None."""
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(INVENTORY_TAB)}!A1:A") or []
+    for offset in range(len(rows) - 1, -1, -1):
+        if rows[offset] and str(rows[offset][0]).strip() == str(update_id).strip():
+            return offset + 1
+    return None
+
+
+def _chat_row_for(message_id: str) -> tuple[int, list | None]:
+    """(1-based row, values) of the Telegram Chat Logs row whose col D is ``message_id``."""
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(CHAT_LOGS_TAB)}!A1:T") or []
+    for offset in range(len(rows) - 1, -1, -1):
+        row = rows[offset]
+        if len(row) > CHAT_MESSAGE_ID and str(row[CHAT_MESSAGE_ID]).strip() == message_id:
+            return offset + 1, list(row)
+    return 0, None
+
+
+def _chat_cell(row: list, index: int) -> object:
+    return row[index] if index < len(row) and row[index] is not None else ""
+
+
+def build_movement_row(chat_row: list, report: InventoryReport) -> list:
+    """The script's ``newRow``: cols A-G copied from the chat log, H-N from the event."""
+    return [
+        _chat_cell(chat_row, CHAT_UPDATE_ID),  # A Telegram Update ID
+        _chat_cell(chat_row, CHAT_ROOM_ID),  # B Telegram Chatroom ID
+        _chat_cell(chat_row, CHAT_ROOM_NAME),  # C Telegram Chatroom Name
+        _chat_cell(chat_row, CHAT_MESSAGE_ID),  # D Telegram Message ID
+        _chat_cell(chat_row, CHAT_CONTRIBUTOR),  # E Contributor Name
+        _chat_cell(chat_row, CHAT_CONTRIBUTION),  # F Contribution Made
+        _chat_cell(chat_row, CHAT_STATUS_DATE),  # G Status Date
+        report.manager_name,  # H Sender Name (authorized manager)
+        report.recipient_name,  # I Recipient Name
+        report.currency,  # J Currency
+        report.quantity,  # K Amount
+        "",  # L ledger name  -- slice 2 (ledger resolution)
+        "",  # M ledger url   -- slice 2 (ledger resolution)
+        STATUS_NEW,  # N Status
+    ]
+
+
+# --- claim / complete / release ------------------------------------------------
+
+
+def claim(meta: IntakeMeta) -> None:
+    """Write the cron's dedupe marker (col A = update id) before the intake row exists."""
+    row = [""] * MOVEMENT_ROW_WIDTH
+    row[0] = _update_id_cell(meta.update_id)
+    sheets.append_row_raw(OPS_SHEET_ID, f"{_q(INVENTORY_TAB)}!A:N", row)
+
+
+def release(meta: IntakeMeta) -> None:
+    """Blank the claim row so the Apps Script cron processes this submission."""
+    row = _movement_row_for(meta.update_id)
+    if row is None:
+        logger.warning("inventory_movement: no claim row to release for %s", meta.update_id)
+        return
+    sheets.batch_update(
+        OPS_SHEET_ID,
+        [
+            {
+                "range": f"{_q(INVENTORY_TAB)}!A{row}:N{row}",
+                "values": [[""] * MOVEMENT_ROW_WIDTH],
+            }
+        ],
+    )
+
+
+def handle(ctx: NativeContext) -> Plan:
+    """Complete the claimed ``Inventory Movement`` row from the intake row's content."""
+    if ctx.intake is None:
+        return Plan(outcome="skipped: no intake row to complete")
+    plan = Plan(update_id=ctx.intake.update_id)
+    chat_row_number, chat_row = _chat_row_for(ctx.intake.message_id)
+    if chat_row is None:
+        plan.outcome = "skipped: Telegram Chat Logs row not found"
+        return plan
+    plan.chat_row = chat_row_number
+    contribution = _chat_cell(chat_row, CHAT_CONTRIBUTION)
+    if not isinstance(contribution, str) or not contribution.strip().startswith(EVENT_TAG):
+        plan.outcome = "skipped: not an [INVENTORY MOVEMENT] row"
+        return plan
+    report = parse(contribution)
+    if report.error:
+        plan.outcome = f"skipped: {report.error}"
+        return plan
+    movement_row_number = _movement_row_for(ctx.intake.update_id)
+    if movement_row_number is None:
+        plan.outcome = "skipped: claim row vanished"
+        return plan
+    row = build_movement_row(chat_row, report)
+    plan.movement_row = movement_row_number
+    plan.cells = {
+        f"{'ABCDEFGHIJKLMN'[i]}{movement_row_number}": value for i, value in enumerate(row)
+    }
+    plan.outcome = "recorded"
+    if ctx.dry_run:
+        return plan
+    sheets.batch_update(
+        OPS_SHEET_ID,
+        [
+            {
+                "range": f"{_q(INVENTORY_TAB)}!A{movement_row_number}:N{movement_row_number}",
+                "values": [row],
+            }
+        ],
+    )
+    logger.info("inventory_movement: recorded %s", plan.update_id)
+    return plan
+
+
+def dedupe_key(text: str) -> str:
+    return parse(text).qr_code or ""
+
+
+SPEC = register(
+    FlowSpec(
+        name=FLOW,
+        event_tags=(EVENT_TAG,),
+        spreadsheet_id=OPS_SHEET_ID,
+        handler=handle,
+        dedupe_key=dedupe_key,
+        claim=claim,
+        release=release,
+        replaces_actions=(GAS_ACTION,),
+    )
+)
