@@ -29,7 +29,8 @@ def _stub_logging(monkeypatch):
     monkeypatch.setattr(
         telegram_raw_log,
         "add_record",
-        lambda text, **k: calls["logged"].append((text, k.get("signature_verification"))) or True,
+        lambda text, **k: calls["logged"].append((text, k.get("signature_verification")))
+        or True,
     )
     monkeypatch.setattr(dispatch, "dispatch_event", lambda text: calls["dispatched"].append(text))
     return calls
@@ -41,7 +42,7 @@ def test_empty_body_rejected(monkeypatch):
     r = client.post("/dao/submit_contribution", data={})
     assert r.status_code == 400
     assert r.json()["error"] == "empty_body"
-    assert calls["logged"] == []  # nothing persisted
+    assert calls["logged"] == []          # nothing persisted
     assert calls["dispatched"] == []
 
 
@@ -106,10 +107,7 @@ def test_unsigned_email_event_still_logs(monkeypatch):
     assert len(calls["logged"]) == 1
 
 
-@pytest.mark.xfail(
-    reason="needs live Google credentials + network: the route handler calls contributors_digital_signatures.find_by_public_key() -> Sheets API, so the test only passes on a host that holds a real edgar_dapp_listener_key.json. KAN-281 (xfail'd to go green in CI; hermetic stub -> KAN-297)",
-    strict=False,
-)
+@pytest.mark.xfail(reason="needs live Google credentials + network: the route handler calls contributors_digital_signatures.find_by_public_key() -> Sheets API, so the test only passes on a host that holds a real edgar_dapp_listener_key.json. KAN-281 (xfail'd to go green in CI; hermetic stub -> KAN-297)", strict=False)
 def test_signed_contribution_event_still_accepted(monkeypatch):
     """A properly signed report form is unaffected by the guard."""
     calls = _stub_logging(monkeypatch)

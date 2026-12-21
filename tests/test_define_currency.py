@@ -41,9 +41,7 @@ def _throwaway_env():
 def _run(*args):
     return subprocess.run(
         [sys.executable, "-m", MODULE, *args],
-        capture_output=True,
-        text=True,
-        env=_throwaway_env(),
+        capture_output=True, text=True, env=_throwaway_env(),
     )
 
 
@@ -52,28 +50,13 @@ class TestHelp:
         result = _run("--help")
         assert result.returncode == 0
         for label in [
-            "Currency",
-            "Price in USD",
-            "Serializable",
-            "Product Image",
-            "Landing Page",
-            "Ledger",
-            "Farm Name",
-            "State",
-            "Country",
-            "Year",
-            "Unit Weight (grams)",
-            "Unit Weight (ounces)",
+            "Currency", "Price in USD", "Serializable", "Product Image",
+            "Landing Page", "Ledger", "Farm Name", "State", "Country",
+            "Year", "Unit Weight (grams)", "Unit Weight (ounces)",
             "SKU Product ID",
-            "Raw Request Text",
-            "Composition JSON",
-            "Inventory Type",
-            "Sale Type",
-            "GTIN",
-            "HS Code",
-            "Source Documents",
-            "Tree Charge",
-            "FDA Product Code",
+            "Raw Request Text", "Composition JSON", "Inventory Type",
+            "Sale Type", "GTIN", "HS Code", "Source Documents",
+            "Tree Charge", "FDA Product Code",
         ]:
             assert label in result.stdout, f"Missing label: {label}"
         # browser equivalent now points at the DApp page
@@ -82,17 +65,11 @@ class TestHelp:
 
 class TestDryRun:
     def test_dry_run_renders_sku_product_id_label(self):
-        result = _run(
-            "--currency",
-            "Ceremonial Cacao (250g)",
-            "--sku-product-id",
-            "oscar-bahia-ceremonial-cacao-200g",
-            "--price",
-            "25.00",
-            "--year",
-            "2026",
-            "--dry-run",
-        )
+        result = _run("--currency", "Ceremonial Cacao (250g)",
+             "--sku-product-id", "oscar-bahia-ceremonial-cacao-200g",
+             "--price", "25.00",
+             "--year", "2026",
+             "--dry-run")
         assert result.returncode == 0, result.stderr
         assert "- Currency: Ceremonial Cacao (250g)" in result.stdout
         assert "- SKU Product ID: oscar-bahia-ceremonial-cacao-200g" in result.stdout
@@ -133,20 +110,14 @@ class TestProvenanceColumns:
 
     def test_new_labels_render_in_payload(self):
         result = _run(
-            "--currency",
-            "Cacao Nibs (KG) + 047-3175-3223 - San Francisco",
+            "--currency", "Cacao Nibs (KG) + 047-3175-3223 - San Francisco",
             "--composition-json",
             "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/abc.json",
-            "--inventory-type",
-            "Cacao Nib",
-            "--sale-type",
-            "Bulk",
-            "--hs-code",
-            "1801",
-            "--fda-product-code",
-            "34BGN04",
-            "--tree-charge",
-            "12.50",
+            "--inventory-type", "Cacao Nib",
+            "--sale-type", "Bulk",
+            "--hs-code", "1801",
+            "--fda-product-code", "34BGN04",
+            "--tree-charge", "12.50",
             "--dry-run",
         )
         assert result.returncode == 0, result.stderr
@@ -155,10 +126,7 @@ class TestProvenanceColumns:
         assert "- HS Code: 1801" in result.stdout
         assert "- FDA Product Code: 34BGN04" in result.stdout
         assert "- Tree Charge: 12.50" in result.stdout
-        assert (
-            "- Composition JSON: https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/abc.json"
-            in result.stdout
-        )
+        assert "- Composition JSON: https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/abc.json" in result.stdout
 
     def test_bad_composition_url_rejected(self):
         result = _run("--currency", "X", "--composition-json", "not-a-url", "--dry-run")

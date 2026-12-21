@@ -78,9 +78,10 @@ def test_previously_missing_tags_are_now_catalogued():
 
 def test_catalog_entries_have_required_shape():
     for name, entry in _catalog()["events"].items():
-        assert isinstance(entry.get("canonical_labels"), list) and entry["canonical_labels"], (
-            f"{name}: canonical_labels must be a non-empty list"
-        )
+        assert (
+            isinstance(entry.get("canonical_labels"), list)
+            and entry["canonical_labels"]
+        ), f"{name}: canonical_labels must be a non-empty list"
         assert isinstance(entry.get("required_fields"), list), (
             f"{name}: required_fields must be a list"
         )

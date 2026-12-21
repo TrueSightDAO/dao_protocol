@@ -71,7 +71,9 @@ def test_plot_financing_does_not_enqueue_inventory_snapshot(monkeypatch):
     )
     called = {}
     monkeypatch.setattr(dispatch.webhook_trigger, "trigger", lambda *a, **k: True)
-    monkeypatch.setattr(dispatch.inventory_snapshot, "publish", lambda: called.update(p=True))
+    monkeypatch.setattr(
+        dispatch.inventory_snapshot, "publish", lambda: called.update(p=True)
+    )
     dispatch.dispatch_event("[PLOT FINANCING EVENT]\n- Plot ID: RM-P1")
     assert called.get("p") is None
 

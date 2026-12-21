@@ -18,38 +18,21 @@ client = TestClient(create_app())
 
 # --- inventory snapshot ---
 def test_inventory_publish_configured(monkeypatch):
-    monkeypatch.setattr(
-        inventory_snapshot,
-        "get_settings",
-        lambda: SimpleNamespace(
-            agroverse_inventory_gas_webapp_url="https://script.google.com/x/exec",
-            agroverse_inventory_publish_secret="sek",
-            agroverse_inventory_gas_action="recalculateAndPublishInventory",
-        ),
-    )
+    monkeypatch.setattr(inventory_snapshot, "get_settings", lambda: SimpleNamespace(
+        agroverse_inventory_gas_webapp_url="https://script.google.com/x/exec",
+        agroverse_inventory_publish_secret="sek",
+        agroverse_inventory_gas_action="recalculateAndPublishInventory"))
     captured = {}
-    monkeypatch.setattr(
-        inventory_snapshot.requests,
-        "get",
-        lambda url, timeout: captured.update(url=url) or SimpleNamespace(ok=True, status_code=200),
-    )
+    monkeypatch.setattr(inventory_snapshot.requests, "get",
+                        lambda url, timeout: captured.update(url=url) or SimpleNamespace(ok=True, status_code=200))
     assert inventory_snapshot.publish() is True
-    assert (
-        "action=recalculateAndPublishInventory" in captured["url"]
-        and "token=sek" in captured["url"]
-    )
+    assert "action=recalculateAndPublishInventory" in captured["url"] and "token=sek" in captured["url"]
 
 
 def test_inventory_publish_unconfigured(monkeypatch):
-    monkeypatch.setattr(
-        inventory_snapshot,
-        "get_settings",
-        lambda: SimpleNamespace(
-            agroverse_inventory_gas_webapp_url="",
-            agroverse_inventory_publish_secret="",
-            agroverse_inventory_gas_action="recalculateAndPublishInventory",
-        ),
-    )
+    monkeypatch.setattr(inventory_snapshot, "get_settings", lambda: SimpleNamespace(
+        agroverse_inventory_gas_webapp_url="", agroverse_inventory_publish_secret="",
+        agroverse_inventory_gas_action="recalculateAndPublishInventory"))
     assert inventory_snapshot.publish() is False
 
 
@@ -88,15 +71,10 @@ def _settings_pat(pat="testpat"):
 
 def test_github_upload_creates_when_404(monkeypatch):
     monkeypatch.setattr(github_upload, "get_settings", lambda: _settings_pat())
-    monkeypatch.setattr(
-        github_upload.requests, "get", lambda *a, **k: SimpleNamespace(status_code=404)
-    )
+    monkeypatch.setattr(github_upload.requests, "get", lambda *a, **k: SimpleNamespace(status_code=404))
     put_called = {}
-    monkeypatch.setattr(
-        github_upload.requests,
-        "put",
-        lambda *a, **k: put_called.update(body=k.get("json")) or SimpleNamespace(status_code=201),
-    )
+    monkeypatch.setattr(github_upload.requests, "put",
+                        lambda *a, **k: put_called.update(body=k.get("json")) or SimpleNamespace(status_code=201))
     text = "Receipt at https://github.com/TrueSightDAO/.github/blob/main/assets/r.pdf"
     assert github_upload.upload_if_referenced(text, b"PDFBYTES") is True
     assert put_called["body"]["branch"] == "main"
@@ -104,9 +82,7 @@ def test_github_upload_creates_when_404(monkeypatch):
 
 def test_github_upload_exists_when_200(monkeypatch):
     monkeypatch.setattr(github_upload, "get_settings", lambda: _settings_pat())
-    monkeypatch.setattr(
-        github_upload.requests, "get", lambda *a, **k: SimpleNamespace(status_code=200)
-    )
+    monkeypatch.setattr(github_upload.requests, "get", lambda *a, **k: SimpleNamespace(status_code=200))
     text = "https://github.com/TrueSightDAO/.github/blob/main/assets/r.pdf"
     assert github_upload.upload_if_referenced(text, b"x") is True
 
@@ -122,10 +98,8 @@ def test_github_upload_no_url_or_pat(monkeypatch):
 def test_dao_attachment_sets_flag(monkeypatch):
     monkeypatch.setattr(telegram_raw_log, "add_record", lambda *a, **k: True)
     monkeypatch.setattr(dao.github_upload, "upload_if_referenced", lambda text, b, fn=None: True)
-    r = client.post(
-        "/dao/submit_contribution",
-        data={"text": "see https://github.com/TrueSightDAO/.github/blob/main/assets/x.pdf"},
-        files={"attachment": ("x.pdf", b"bytes", "application/pdf")},
-    )
+    r = client.post("/dao/submit_contribution",
+                    data={"text": "see https://github.com/TrueSightDAO/.github/blob/main/assets/x.pdf"},
+                    files={"attachment": ("x.pdf", b"bytes", "application/pdf")})
     assert r.status_code == 200
     assert r.json()["fileUploadedToGithub"] is True

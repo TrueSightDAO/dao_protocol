@@ -27,7 +27,9 @@ class _BG:
 
 
 VERIFICATION_TEXT = (
-    "[EMAIL VERIFICATION EVENT]\n- Email: buyer@example.com\n- Verification Key: abc123\n"
+    "[EMAIL VERIFICATION EVENT]\n"
+    "- Email: buyer@example.com\n"
+    "- Verification Key: abc123\n"
 )
 
 
@@ -42,7 +44,9 @@ def _patch_verify(monkeypatch, outcome="activated"):
     )
     monkeypatch.setattr(er, "_pubkey_for_sheet", lambda vr, text: "PUBKEY")
     monkeypatch.setattr(er.cds, "normalize_verification_key", lambda k: k)
-    monkeypatch.setattr(er.cds, "consume_verification", lambda pk, vk, email: {"outcome": outcome})
+    monkeypatch.setattr(
+        er.cds, "consume_verification", lambda pk, vk, email: {"outcome": outcome}
+    )
 
 
 def test_verify_activation_queues_cache_refresh_and_does_not_call_gas(monkeypatch):

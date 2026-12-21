@@ -80,9 +80,13 @@ def test_mark_stage_records_monotonic():
 def test_per_stage_marks_emitted_on_the_timing_line(monkeypatch):
     """Every stage mark reaches the ONE timing line, not just total_ms."""
     monkeypatch.setattr(er.cds, "find_by_public_key", lambda pk: None, raising=True)
-    monkeypatch.setattr(er.cds, "append_pending_row", lambda *a, **k: True, raising=True)
+    monkeypatch.setattr(
+        er.cds, "append_pending_row", lambda *a, **k: True, raising=True
+    )
     monkeypatch.setattr(er.cds, "normalize_public_key", lambda pem: pem, raising=True)
-    monkeypatch.setattr(er.cds, "update_email_last_sent", lambda row: None, raising=True)
+    monkeypatch.setattr(
+        er.cds, "update_email_last_sent", lambda row: None, raising=True
+    )
 
     class _BG:
         def add_task(self, fn, *a, **k):
@@ -102,7 +106,9 @@ def test_per_stage_marks_emitted_on_the_timing_line(monkeypatch):
         lg.removeHandler(handler)
 
     assert out.get("applicable") is True
-    timing = [r.getMessage() for r in records if "email_registration timing" in r.getMessage()]
+    timing = [
+        r.getMessage() for r in records if "email_registration timing" in r.getMessage()
+    ]
     assert timing, f"no timing line emitted; got {[r.getMessage() for r in records]}"
     line = timing[-1]
 
@@ -127,9 +133,13 @@ def test_stage_marks_are_never_negative(monkeypatch):
     import pytest
 
     monkeypatch.setattr(er.cds, "find_by_public_key", lambda pk: None, raising=True)
-    monkeypatch.setattr(er.cds, "append_pending_row", lambda *a, **k: True, raising=True)
+    monkeypatch.setattr(
+        er.cds, "append_pending_row", lambda *a, **k: True, raising=True
+    )
     monkeypatch.setattr(er.cds, "normalize_public_key", lambda pem: pem, raising=True)
-    monkeypatch.setattr(er.cds, "update_email_last_sent", lambda row: None, raising=True)
+    monkeypatch.setattr(
+        er.cds, "update_email_last_sent", lambda row: None, raising=True
+    )
 
     class _BG:
         def add_task(self, fn, *a, **k):
@@ -156,7 +166,9 @@ def test_stage_marks_are_never_negative(monkeypatch):
     finally:
         lg.removeHandler(handler)
 
-    timing = [r.getMessage() for r in records if "email_registration timing" in r.getMessage()]
+    timing = [
+        r.getMessage() for r in records if "email_registration timing" in r.getMessage()
+    ]
     assert timing, f"no timing line emitted; got {[r.getMessage() for r in records]}"
     line = timing[-1]
 

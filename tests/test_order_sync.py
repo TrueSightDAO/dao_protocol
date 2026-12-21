@@ -132,7 +132,9 @@ def test_multi_item_quantities_and_no_provider():
 
 
 def test_no_line_items_falls_back_to_product():
-    session = _session({"ledger": "AGL4"}, items=[], amount_total=2500, amount_subtotal=2500)
+    session = _session(
+        {"ledger": "AGL4"}, items=[], amount_total=2500, amount_subtotal=2500
+    )
     row = order_sync.build_row(session)
     assert row[5] == "Product"
     assert row[6] == 1
@@ -153,7 +155,10 @@ def test_flat_shipping_address_dict_is_formatted():
             }
         ),
     )
-    assert order_sync.build_row(session)[9] == "9 Other St, Unit 4, Elsewhere, NY, 10001, US"
+    assert (
+        order_sync.build_row(session)[9]
+        == "9 Other St, Unit 4, Elsewhere, NY, 10001, US"
+    )
 
 
 # ── sync behaviour ──────────────────────────────────────────────────────────
@@ -161,12 +166,16 @@ def test_flat_shipping_address_dict_is_formatted():
 
 def test_sync_writes_full_row_and_notifies(monkeypatch):
     sent = {}
-    monkeypatch.setattr(stripe_client, "retrieve_session_full", lambda sid: _two_bar_order())
+    monkeypatch.setattr(
+        stripe_client, "retrieve_session_full", lambda sid: _two_bar_order()
+    )
     monkeypatch.setattr(stripe_checkout_log, "record_exists", lambda sid: False)
     monkeypatch.setattr(
         stripe_checkout_log,
         "append_record",
-        lambda row, environment=None: sent.update(row=row, environment=environment) or True,
+        lambda row, environment=None: (
+            sent.update(row=row, environment=environment) or True
+        ),
     )
     monkeypatch.setattr(
         order_sync.order_notification,
@@ -190,7 +199,9 @@ def test_record_exists_rechecked_before_append(monkeypatch):
         return seen["n"] > 1
 
     appended = {}
-    monkeypatch.setattr(stripe_client, "retrieve_session_full", lambda sid: _two_bar_order())
+    monkeypatch.setattr(
+        stripe_client, "retrieve_session_full", lambda sid: _two_bar_order()
+    )
     monkeypatch.setattr(stripe_checkout_log, "record_exists", _exists)
     monkeypatch.setattr(
         stripe_checkout_log,
@@ -211,7 +222,9 @@ def test_meta_channel_skipped(monkeypatch):
 
 
 def test_untagged_skipped(monkeypatch):
-    monkeypatch.setattr(stripe_client, "retrieve_session_full", lambda sid: _session({}))
+    monkeypatch.setattr(
+        stripe_client, "retrieve_session_full", lambda sid: _session({})
+    )
     assert order_sync.sync("cs_x")["status"] == "skipped"
 
 
@@ -441,7 +454,9 @@ def _token(monkeypatch, value="s3cret"):
 
 def test_route_delegates(monkeypatch):
     _token(monkeypatch)
-    monkeypatch.setattr(order_sync, "sync", lambda sid: {"status": "created", "sid": sid})
+    monkeypatch.setattr(
+        order_sync, "sync", lambda sid: {"status": "created", "sid": sid}
+    )
     r = client.post("/stripe/order_sync?session_id=cs_abc", headers=TOKEN_HDR)
     assert r.status_code == 200 and r.json() == {"status": "created", "sid": "cs_abc"}
 
@@ -456,7 +471,9 @@ def test_route_delegates(monkeypatch):
 def test_route_rejects_missing_token(monkeypatch):
     _token(monkeypatch)
     called = {"n": 0}
-    monkeypatch.setattr(order_sync, "sync", lambda sid: called.update(n=called["n"] + 1) or {})
+    monkeypatch.setattr(
+        order_sync, "sync", lambda sid: called.update(n=called["n"] + 1) or {}
+    )
     r = client.post("/stripe/order_sync?session_id=cs_abc")
     assert r.status_code == 401
     assert r.json()["error"] == "unauthorized"
@@ -485,7 +502,9 @@ def test_route_fails_closed_when_token_unset(monkeypatch):
 def test_route_accepts_query_token(monkeypatch):
     """Rails has historically called with query params; a token there must also work."""
     _token(monkeypatch)
-    monkeypatch.setattr(order_sync, "sync", lambda sid: {"status": "created", "sid": sid})
+    monkeypatch.setattr(
+        order_sync, "sync", lambda sid: {"status": "created", "sid": sid}
+    )
     r = client.post("/stripe/order_sync?session_id=cs_abc&token=s3cret")
     assert r.status_code == 200 and r.json()["sid"] == "cs_abc"
 

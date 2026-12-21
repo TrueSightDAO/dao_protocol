@@ -18,7 +18,6 @@ client = TestClient(create_app())
 
 # ---- POST /dao/verify-signature ------------------------------------------------
 
-
 def test_verify_signature_valid(monkeypatch):
     monkeypatch.setattr(verify, "verify", lambda t: {"success": True})
     r = client.post("/dao/verify-signature", data={"input_text": "signed blob"})
@@ -37,7 +36,6 @@ def test_verify_signature_invalid_is_still_200(monkeypatch):
 def test_verify_signature_bad_input_is_422(monkeypatch):
     def boom(t):
         raise verify.VerificationError("no signature found")
-
     monkeypatch.setattr(verify, "verify", boom)
     r = client.post("/dao/verify-signature", data={"input_text": "garbage"})
     assert r.status_code == 422
@@ -58,7 +56,6 @@ def test_verify_signature_get_not_allowed():
 
 # ---- GET /dao/check_digital_signature ------------------------------------------
 
-
 def test_check_digital_signature_missing_param():
     r = client.get("/dao/check_digital_signature")
     assert r.status_code == 400
@@ -67,43 +64,30 @@ def test_check_digital_signature_missing_param():
 
 
 def test_check_digital_signature_active(monkeypatch):
-    monkeypatch.setattr(
-        sigs,
-        "find_by_public_key",
-        lambda pk: {"row": 5, "status": "ACTIVE", "name": "Gary Teh", "email": "gary@example.com"},
-    )
+    monkeypatch.setattr(sigs, "find_by_public_key",
+                        lambda pk: {"row": 5, "status": "ACTIVE",
+                                    "name": "Gary Teh", "email": "gary@example.com"})
     monkeypatch.setattr(dao, "_is_governor", lambda name: True)
     monkeypatch.setattr(dao, "_is_sentinel", lambda name: False)
     r = client.get("/dao/check_digital_signature", params={"signature": "PUBKEY"})
     assert r.status_code == 200
-    assert r.json() == {
-        "registered": True,
-        "contributor_name": "Gary Teh",
-        "contributor_email": "gary@example.com",
-        "is_governor": True,
-        "is_sentinel": False,
-    }
+    assert r.json() == {"registered": True,
+                        "contributor_name": "Gary Teh",
+                        "contributor_email": "gary@example.com",
+                        "is_governor": True,
+                        "is_sentinel": False}
     assert r.headers.get("access-control-allow-origin") == "*"
 
 
 def test_check_digital_signature_verifying(monkeypatch):
-    monkeypatch.setattr(
-        sigs,
-        "find_by_public_key",
-        lambda pk: {
-            "row": 9,
-            "status": "VERIFYING",
-            "name": "Pending Person",
-            "email": "pending@example.com",
-        },
-    )
+    monkeypatch.setattr(sigs, "find_by_public_key",
+                        lambda pk: {"row": 9, "status": "VERIFYING",
+                                    "name": "Pending Person", "email": "pending@example.com"})
     r = client.get("/dao/check_digital_signature", params={"signature": "PUBKEY"})
     assert r.status_code == 200
-    assert r.json() == {
-        "registered": False,
-        "pending_verification": True,
-        "contributor_email": "pending@example.com",
-    }
+    assert r.json() == {"registered": False,
+                        "pending_verification": True,
+                        "contributor_email": "pending@example.com"}
 
 
 def test_check_digital_signature_not_found(monkeypatch):
@@ -116,7 +100,6 @@ def test_check_digital_signature_not_found(monkeypatch):
 def test_check_digital_signature_error_is_500(monkeypatch):
     def boom(pk):
         raise RuntimeError("sheets down")
-
     monkeypatch.setattr(sigs, "find_by_public_key", boom)
     r = client.get("/dao/check_digital_signature", params={"signature": "PUBKEY"})
     assert r.status_code == 500

@@ -65,7 +65,7 @@ def test_post_forwards_body_and_content_type(monkeypatch):
         content=b"a=1&b=2",
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
-    assert r.status_code == 201  # upstream status echoed
+    assert r.status_code == 201           # upstream status echoed
     assert r.text == "saved"
     assert r.headers["content-type"].startswith("text/plain")
     assert captured["data"] == b"a=1&b=2"

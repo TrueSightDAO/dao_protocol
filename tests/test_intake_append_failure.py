@@ -34,7 +34,9 @@ def test_unconfirmed_append_raises_not_silently_drops(monkeypatch):
     monkeypatch.setattr(telegram_raw_log, "_row_present", lambda mid: False)
 
     with pytest.raises(telegram_raw_log.AppendFailure):
-        telegram_raw_log.add_record("[SALES EVENT]\nx", signature_verification="success")
+        telegram_raw_log.add_record(
+            "[SALES EVENT]\nx", signature_verification="success"
+        )
 
 
 def test_lost_confirmation_is_success_not_failure(monkeypatch):
@@ -46,13 +48,17 @@ def test_lost_confirmation_is_success_not_failure(monkeypatch):
     monkeypatch.setattr(base, "append_row", boom)
     monkeypatch.setattr(telegram_raw_log, "_row_present", lambda mid: True)
 
-    mid = telegram_raw_log.add_record("[SALES EVENT]\nx", signature_verification="success")
+    mid = telegram_raw_log.add_record(
+        "[SALES EVENT]\nx", signature_verification="success"
+    )
     assert mid and mid.startswith("Edgar_")
 
 
 def test_happy_path_returns_message_id(monkeypatch):
     monkeypatch.setattr(base, "append_row", lambda *a, **k: {"updates": {}})
-    mid = telegram_raw_log.add_record("[SALES EVENT]\nx", signature_verification="success")
+    mid = telegram_raw_log.add_record(
+        "[SALES EVENT]\nx", signature_verification="success"
+    )
     assert mid and mid.startswith("Edgar_")
 
 
@@ -79,7 +85,9 @@ def test_route_returns_503_when_intake_append_fails(monkeypatch):
 def test_route_still_200_on_success(monkeypatch):
     """No behaviour change for the happy path."""
     monkeypatch.setattr(verify, "verify", lambda t: {"success": True, "message": "ok"})
-    monkeypatch.setattr(telegram_raw_log, "add_record", lambda text, **k: "Edgar_test_001")
+    monkeypatch.setattr(
+        telegram_raw_log, "add_record", lambda text, **k: "Edgar_test_001"
+    )
     monkeypatch.setattr(dispatch, "dispatch_event", lambda text: None)
 
     signed = (

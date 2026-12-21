@@ -62,7 +62,9 @@ def test_farm_boundary_evidence_keeps_sunmint_target_and_adds_cfr():
 
 def test_dispatch_event_fires_both_targets_for_tree_planting(monkeypatch):
     """The whole point: one [TREE PLANTING EVENT] must call BOTH webhooks."""
-    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_TREE_PLANTING_PROCESSING", "https://sunmint.test/exec")
+    monkeypatch.setenv(
+        "DAO_PROTOCOL_WEBHOOK_TREE_PLANTING_PROCESSING", "https://sunmint.test/exec"
+    )
     monkeypatch.setenv(
         "DAO_PROTOCOL_WEBHOOK_CFR_PROGRAM_REGISTRATION_PROCESSING",
         "https://cfr.test/exec",
@@ -73,7 +75,9 @@ def test_dispatch_event_fires_both_targets_for_tree_planting(monkeypatch):
         "trigger",
         lambda url, action: seen.append((url, action)) or True,
     )
-    dispatch.dispatch_event("[TREE PLANTING EVENT]\n- Latitude: 1\n- Longitude: 2\n--------\nSig")
+    dispatch.dispatch_event(
+        "[TREE PLANTING EVENT]\n- Latitude: 1\n- Longitude: 2\n--------\nSig"
+    )
     actions = {a for _, a in seen}
     assert "processTreePlantingTelegramLogs" in actions
     assert "processCfrProgramSubmissionsFromTelegramChatLogs" in actions
@@ -84,8 +88,12 @@ def test_dispatch_event_fires_both_targets_for_tree_planting(monkeypatch):
 
 def test_cfr_target_absent_degrades_gracefully(monkeypatch):
     """CFR env var unset -> SunMint still fires, CFR is skipped (not fatal)."""
-    monkeypatch.setenv("DAO_PROTOCOL_WEBHOOK_TREE_PLANTING_PROCESSING", "https://sunmint.test/exec")
-    monkeypatch.delenv("DAO_PROTOCOL_WEBHOOK_CFR_PROGRAM_REGISTRATION_PROCESSING", raising=False)
+    monkeypatch.setenv(
+        "DAO_PROTOCOL_WEBHOOK_TREE_PLANTING_PROCESSING", "https://sunmint.test/exec"
+    )
+    monkeypatch.delenv(
+        "DAO_PROTOCOL_WEBHOOK_CFR_PROGRAM_REGISTRATION_PROCESSING", raising=False
+    )
     seen = []
     monkeypatch.setattr(
         dispatch.webhook_trigger,

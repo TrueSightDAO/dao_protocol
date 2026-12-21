@@ -53,7 +53,11 @@ def _module_labels() -> list[str]:
         if isinstance(node, ast.Call):
             for kw in node.keywords:
                 if kw.arg == "canonical_labels" and isinstance(kw.value, ast.List):
-                    return [elt.value for elt in kw.value.elts if isinstance(elt, ast.Constant)]
+                    return [
+                        elt.value
+                        for elt in kw.value.elts
+                        if isinstance(elt, ast.Constant)
+                    ]
     raise AssertionError("canonical_labels=[...] not found in update_qr_code")
 
 
@@ -112,7 +116,9 @@ def test_placeholder_and_blank_are_not_validated(value):
     update_qr_code._guardian_email_or_placeholder(value)
 
 
-@pytest.mark.parametrize("value", ["not-an-email", "no-tld@example", "embedded space@example.com"])
+@pytest.mark.parametrize(
+    "value", ["not-an-email", "no-tld@example", "embedded space@example.com"]
+)
 def test_malformed_guardian_email_is_rejected_with_edgar_message(value):
     with pytest.raises(ValueError) as exc:
         update_qr_code._guardian_email_or_placeholder(value)

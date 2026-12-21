@@ -128,7 +128,9 @@ def test_cli_two_files_two_destinations_ok(monkeypatch, tmp_path):
     f2 = tmp_path / "fbn.jpg"
     f1.write_bytes(b"1")
     f2.write_bytes(b"2")
-    DEST_LABEL_2 = "Destination Fbn Receipt File Location"  # distinct label (labels dedupe)
+    DEST_LABEL_2 = (
+        "Destination Fbn Receipt File Location"  # distinct label (labels dedupe)
+    )
     rc = main(
         [
             "--currency",

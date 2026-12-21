@@ -33,9 +33,13 @@ def _stub_sheets_and_dispatch(monkeypatch):
     monkeypatch.setattr(
         telegram_raw_log,
         "add_record",
-        lambda text, **k: calls["logged"].append((text, k.get("signature_verification"))) or True,
+        lambda text, **k: (
+            calls["logged"].append((text, k.get("signature_verification"))) or True
+        ),
     )
-    monkeypatch.setattr(dispatch, "dispatch_event", lambda text: calls["dispatched"].append(text))
+    monkeypatch.setattr(
+        dispatch, "dispatch_event", lambda text: calls["dispatched"].append(text)
+    )
     return calls
 
 
@@ -44,7 +48,9 @@ def test_get_not_allowed():
 
 
 def test_no_signature_format_logs_no_dispatch(_stub_sheets_and_dispatch):
-    r = client.post("/dao/submit_contribution", data={"text": "just a note, no markers"})
+    r = client.post(
+        "/dao/submit_contribution", data={"text": "just a note, no markers"}
+    )
     assert r.status_code == 200
     assert r.json()["signature_verification"] == "no_signature_format"
     assert len(_stub_sheets_and_dispatch["logged"]) == 1  # always logs
@@ -65,7 +71,9 @@ def test_valid_signature_logs_and_dispatches(monkeypatch, _stub_sheets_and_dispa
 
 
 def test_failed_signature_logs_no_dispatch(monkeypatch, _stub_sheets_and_dispatch):
-    monkeypatch.setattr(verify, "verify", lambda t: {"success": False, "message": "bad"})
+    monkeypatch.setattr(
+        verify, "verify", lambda t: {"success": False, "message": "bad"}
+    )
     r = client.post("/dao/submit_contribution", data={"text": SIGNED})
     assert r.json()["signature_verification"] == "failed"
     assert _stub_sheets_and_dispatch["dispatched"] == []

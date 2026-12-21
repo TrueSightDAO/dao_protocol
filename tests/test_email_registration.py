@@ -21,7 +21,9 @@ VER = "[EMAIL VERIFICATION EVENT]\n- Email: alice@example.com\n- Verification Ke
 
 
 def test_not_applicable_without_success():
-    assert er.handle_after_successful_verify(REG, {"success": False}) == {"applicable": False}
+    assert er.handle_after_successful_verify(REG, {"success": False}) == {
+        "applicable": False
+    }
 
 
 def test_not_applicable_non_email_event():
@@ -39,7 +41,9 @@ def test_registration_new_sends_email(monkeypatch):
         "append_pending_row",
         lambda e, p, vk: captured.update(email=e, pk=p) or True,
     )
-    monkeypatch.setattr(er, "_trigger_verification_email", lambda email, vk, ru: {"ok": True})
+    monkeypatch.setattr(
+        er, "_trigger_verification_email", lambda email, vk, ru: {"ok": True}
+    )
     out = er.handle_after_successful_verify(REG, VR)
     assert out["applicable"] and out["ok"] and out["verification_email_sent"]
     assert captured["email"] == "alice@example.com"  # extracted + lowercased
@@ -112,12 +116,11 @@ def test_verification_pubkey_mismatch(monkeypatch):
     assert out["ok"] is False and "different device" in out["error"]
 
 
-@pytest.mark.xfail(
-    reason="needs live Google credentials + network: the route handler calls contributors_digital_signatures.find_by_public_key() -> Sheets API, so the test only passes on a host that holds a real edgar_dapp_listener_key.json. KAN-281 (xfail'd to go green in CI; hermetic stub -> KAN-297)",
-    strict=False,
-)
+@pytest.mark.xfail(reason="needs live Google credentials + network: the route handler calls contributors_digital_signatures.find_by_public_key() -> Sheets API, so the test only passes on a host that holds a real edgar_dapp_listener_key.json. KAN-281 (xfail'd to go green in CI; hermetic stub -> KAN-297)", strict=False)
 def test_dao_route_surfaces_email_failure_without_failing_submission(monkeypatch):
-    monkeypatch.setattr(verify, "verify", lambda t: {"success": True, "public_key": "PUBKEY_PEM"})
+    monkeypatch.setattr(
+        verify, "verify", lambda t: {"success": True, "public_key": "PUBKEY_PEM"}
+    )
     monkeypatch.setattr(telegram_raw_log, "add_record", lambda *a, **k: True)
     monkeypatch.setattr(
         dao.email_registration,
@@ -157,7 +160,9 @@ class _Resp:
 
 def test_cache_refresh_retries_then_succeeds(monkeypatch):
     monkeypatch.setattr(er, "get_settings", lambda: _refresh_settings())
-    monkeypatch.setattr(er, "_gas_json_ok", lambda r: getattr(r, "status_code", 0) == 200)
+    monkeypatch.setattr(
+        er, "_gas_json_ok", lambda r: getattr(r, "status_code", 0) == 200
+    )
     monkeypatch.setattr(er.time, "sleep", lambda *_: None)  # no real backoff in tests
     calls = {"n": 0}
 
@@ -189,8 +194,12 @@ def test_cache_refresh_exhausts_retries(monkeypatch):
 
 
 def test_cache_refresh_noop_when_env_unset(monkeypatch):
-    monkeypatch.setattr(er, "get_settings", lambda: _refresh_settings(url="", secret=""))
+    monkeypatch.setattr(
+        er, "get_settings", lambda: _refresh_settings(url="", secret="")
+    )
     calls = {"n": 0}
-    monkeypatch.setattr(er.requests, "get", lambda *a, **k: calls.update(n=calls["n"] + 1))
+    monkeypatch.setattr(
+        er.requests, "get", lambda *a, **k: calls.update(n=calls["n"] + 1)
+    )
     out = er._trigger_dao_members_cache_refresh()
     assert out["ok"] is False and "not set" in out["error"] and calls["n"] == 0
