@@ -101,9 +101,11 @@ class FakeSheets:
         self.cfr = [CFR_HEADERS]
         self.updates: list = []
         self.sids: list = []
+        self.keys: list = []  # (range, key_path) for every call
 
-    def get_values(self, sid, rng):
+    def get_values(self, sid, rng, key_path=None):
         self.sids.append(sid)
+        self.keys.append((rng, key_path))
         # A single-cell read ("'Tab'!X1:X1") must return just that cell, the way
         # the real API does -- otherwise a header probe reads row 1 col A and
         # thinks a blank column already has a header.
@@ -148,8 +150,9 @@ class FakeSheets:
             "tree planting": self.cfr,
         }[tab]
 
-    def append_row(self, sid, rng, row):
+    def append_row(self, sid, rng, row, key_path=None):
         self.sids.append(sid)
+        self.keys.append((rng, key_path))
         if "SunMint Tree Planting" in rng:
             self.sunmint.append(list(row))
         elif "offchain transactions" in rng:
@@ -170,10 +173,11 @@ class FakeSheets:
             return self.cfr
         raise AssertionError(rng)
 
-    def batch_update(self, sid, data):
+    def batch_update(self, sid, data, key_path=None):
         """Record the payload AND apply it, the way the real API does -- a test
         that reads the grid after a write is otherwise only testing this fake."""
         self.updates.append((sid, data))
+        self.keys.extend((d["range"], key_path) for d in data)
         for item in data:
             rng = item["range"]
             grid = self._grid_for(rng)
@@ -215,6 +219,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(tp, "upload_photo", lambda *a, **k: "https://commit/url")
     monkeypatch.setattr(tp, "notify", lambda *a, **k: None)
     monkeypatch.delenv(tp.CFR_SPREADSHEET_ENV, raising=False)
+    monkeypatch.delenv(tp.CFR_SA_JSON_ENV, raising=False)
     return f
 
 
@@ -229,6 +234,7 @@ def raw_sheets(monkeypatch):
     f = FakeSheets()
     monkeypatch.setattr(tp, "sheets", f)
     monkeypatch.delenv(tp.CFR_SPREADSHEET_ENV, raising=False)
+    monkeypatch.delenv(tp.CFR_SA_JSON_ENV, raising=False)
     return f
 
 
@@ -1390,3 +1396,28 @@ def test_nothing_to_write_without_an_intake_releases_nothing(fake):
     plan = tp.handle(_ctx(text="not a planting event", intake=None))
     assert not plan.rows
     assert fake.updates == before
+
+
+def test_every_cfr_sheet_call_uses_the_ledger_manager_key(fake, monkeypatch):
+    """The private CFR sheet is shared with agroverse-ledger-manager, not Edgar's
+    default service account: a CFR read or write on the default key gets a 403,
+    and a SunMint call on the ledger key would be the wrong identity."""
+    monkeypatch.setenv(tp.CFR_SPREADSHEET_ENV, "cfr-sheet")
+    monkeypatch.setenv(tp.CFR_SA_JSON_ENV, " /keys/ledger.json ")
+    tp.claim_cfr(_cfr_meta())
+    assert tp.cfr_seen_tx("cfr-sheet", "e5f6txid") is False
+    assert tp.mirror_cfr(fake.chat[1], tp.parse(CFR_TEXT), "Edgar_u_1") is True
+    tp.claim_cfr(IntakeMeta(text=CFR_TEXT, update_id="Edgar_u_2", message_id="Edgar_m_2"))
+    tp.release_cfr("Edgar_u_2")
+    tp._rows("sunmint-sheet", tp.SUNMINT_TAB)
+    cfr = [k for rng, k in fake.keys if "'tree planting'" in rng]
+    other = [k for rng, k in fake.keys if "'tree planting'" not in rng]
+    assert cfr and set(cfr) == {"/keys/ledger.json"}
+    assert other and set(other) == {None}
+
+
+def test_cfr_key_falls_back_to_the_default_key_when_unset(monkeypatch):
+    monkeypatch.delenv(tp.CFR_SA_JSON_ENV, raising=False)
+    assert tp.cfr_key_path() is None
+    monkeypatch.setenv(tp.CFR_SA_JSON_ENV, "   ")
+    assert tp.cfr_key_path() is None
