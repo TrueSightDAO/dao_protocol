@@ -51,9 +51,7 @@ CHAT_HEADERS = [
 
 TXID = "pQAufohU9p6hdFih9XSyyEY4v70BkNK+28Dw/dZHgl0SbUgCQXFYZEXVacqJjzvi2sSflCfQBeJOtx"
 SIG = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA27CL2T7+75YfGbuYnwRubSfjYOxAQdBvzxs"
-PHOTO_URL = (
-    "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/FILEID123.jpg"
-)
+PHOTO_URL = "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/FILEID123.jpg"
 
 EVENT = (
     "[TREE PLANTING EVENT]\n"
@@ -176,9 +174,7 @@ def test_filename_from_photo_url():
 
 
 def test_build_plan_writes_the_apps_script_row_layout():
-    chat = tp.ChatContext(
-        chatroom_id="2102593402", chatroom_name="trees", status_date="20250711"
-    )
+    chat = tp.ChatContext(chatroom_id="2102593402", chatroom_name="trees", status_date="20250711")
     plan = tp.build_plan(_meta(), EVENT, list(HEADERS), [list(HEADERS)], chat)
     assert len(plan.row) == 23
     assert plan.row[0] == "Edgar_9001"
@@ -355,3 +351,91 @@ def test_spec_is_registered_with_the_gas_action_it_replaces():
     assert tp.SPEC.claim is tp.claim
     assert tp.SPEC.release is tp.release
     assert tp.SPEC.handler is tp.handle
+
+
+# --- coverage: the defensive branches --------------------------------------
+
+
+def test_coord_non_numeric_becomes_na():
+    p = tp.parse("- Latitude: abc\n- Longitude: 1.5\n")
+    assert p.latitude == "N/A"
+    assert p.longitude == "1.5"
+
+
+def test_header_and_rows_handles_an_empty_tab(fake):
+    fake.tab = []
+    assert tp._header_and_rows() == ([], [])
+
+
+def test_find_row_scans_bottom_up_over_non_matching_rows(fake):
+    fake.tab.append(_existing({0: "Edgar_9001", 12: tp.CLAIMED_STATUS}))
+    fake.tab.append(_existing({0: "Edgar_9002"}))
+    assert tp._find_row("Edgar_9001") == 2
+
+
+def test_chat_context_without_a_message_id(fake):
+    assert tp._chat_context("").chatroom_id == ""
+
+
+def test_chat_context_requires_an_intake_row(fake):
+    fake.chat = [list(CHAT_HEADERS)]
+    assert tp._chat_context("171").chatroom_id == ""
+
+
+def test_chat_context_falls_back_to_the_message_id_column(fake):
+    fake.chat[0] = [
+        "Telegram Update ID",
+        "Telegram Chatroom ID",
+        "Telegram Chatroom Name",
+        "whatever",
+    ]
+    ctx = tp._chat_context("171")
+    assert ctx.chatroom_id == "2102593402"
+
+
+def test_chat_context_skips_rows_for_other_messages(fake):
+    fake.chat.append(["301", "999999", "other", "999", "20250712"])
+    ctx = tp._chat_context("171")
+    assert ctx.chatroom_id == "2102593402"
+    assert ctx.chatroom_name == "trees"
+
+
+def test_chat_context_when_no_row_matches(fake):
+    assert tp._chat_context("999").chatroom_id == ""
+
+
+def test_seen_belts_without_a_tx_column():
+    rows = [_existing({3: "171", 7: "FILEID123"})]
+    seen_tx, seen_msg, seen_file = tp._seen_belts(rows, -1, "")
+    assert seen_tx == set()
+    assert seen_msg == {"171"}
+    assert seen_file == {"FILEID123"}
+
+
+def test_claim_without_a_request_transaction_id_column(fake):
+    fake.tab[0] = [h for h in HEADERS if h != "request_transaction_id"]
+    tp.claim(_meta())
+    _sid, _rng, row = fake.appends[0]
+    assert row[0] == "Edgar_9001"
+    assert row[3] == "171"
+    assert row[12] == tp.CLAIMED_STATUS
+
+
+def test_claim_with_an_unsigned_payload_leaves_the_tx_cell_blank(fake):
+    text = "[TREE PLANTING EVENT]\n- Latitude: 44.5\n"
+    tp.claim(IntakeMeta(text=text, update_id="Edgar_9003", message_id="173"))
+    _sid, _rng, row = fake.appends[0]
+    assert row[0] == "Edgar_9003"
+    assert row[21] == ""
+
+
+def test_release_without_a_request_transaction_id_column(fake):
+    fake.tab[0] = [h for h in HEADERS if h != "request_transaction_id"]
+    tp.claim(_meta())
+    tp.release(_meta())
+    _sid, data = fake.updates[0]
+    assert [d["range"] for d in data] == [
+        "'SunMint Tree Planting'!A2",
+        "'SunMint Tree Planting'!D2",
+        "'SunMint Tree Planting'!M2",
+    ]
