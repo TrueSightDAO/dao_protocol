@@ -1,0 +1,85 @@
+"""[KAN-280] /dao/submit_contribution claims for an `on` native flow BEFORE intake.
+
+Pins the ordering that keeps the still-enabled Apps Script cron from double
+processing: claim -> intake append (with the claimed ids) -> background dispatch
+carrying the intake. A failed append releases the claim. With no `on` flow the
+route is unchanged (covered by the existing route tests).
+"""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from truesight_dao_client.server import dispatch
+from truesight_dao_client.server.crypto import verify
+from truesight_dao_client.server.main import create_app
+from truesight_dao_client.server.native import intake as native_intake
+from truesight_dao_client.server.routes import dao as dao_route
+from truesight_dao_client.server.sheets import base, telegram_raw_log
+
+client = TestClient(create_app())
+
+SIGNED = (
+    "[QR CODE UPDATE EVENT]\n- QR Code: 2025_X_1\n--------\n"
+    "My Digital Signature: PUBKEY\nRequest Transaction ID: SIG123=="
+)
+
+
+def _arm(monkeypatch, order, claimed=("qr_code_update",)):
+    monkeypatch.setattr(verify, "verify", lambda t: {"success": True, "message": "ok"})
+    monkeypatch.setattr(native_intake, "flows_to_claim", lambda text: ["qr_code_update"])
+
+    def _claim(meta):
+        order.append(("claim", meta.update_id, meta.message_id))
+        return claimed
+
+    monkeypatch.setattr(native_intake, "claim", _claim)
+    monkeypatch.setattr(
+        native_intake, "release", lambda meta, names: order.append(("release", names))
+    )
+
+
+def test_claim_happens_before_the_append_with_the_same_ids(monkeypatch):
+    order: list = []
+    _arm(monkeypatch, order)
+
+    def _add(text, **k):
+        order.append(("append", k.get("update_id"), k.get("message_id")))
+        return k["message_id"]
+
+    monkeypatch.setattr(telegram_raw_log, "add_record", _add)
+    seen: dict = {}
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: seen.update(k))
+    r = client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert r.status_code == 200
+    assert [o[0] for o in order] == ["claim", "append"]
+    assert order[0][1:] == order[1][1:]  # the claimed ids ARE the intake row's ids
+    assert seen["claimed"] == ("qr_code_update",)
+    assert seen["intake"].update_id == order[0][1]
+
+
+def test_a_failed_append_releases_the_claim(monkeypatch):
+    order: list = []
+    _arm(monkeypatch, order)
+
+    def boom(text, **k):
+        raise telegram_raw_log.AppendFailure("unconfirmed")
+
+    monkeypatch.setattr(telegram_raw_log, "add_record", boom)
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+    r = client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert r.status_code == 503
+    assert order[-1] == ("release", ("qr_code_update",))
+
+
+def test_new_ids_are_distinct_edgar_ids_and_add_record_uses_them(monkeypatch):
+    u, m = telegram_raw_log.new_ids()
+    assert u != m and u.startswith("Edgar_") and m.startswith("Edgar_")
+    rows: list = []
+    monkeypatch.setattr(base, "append_row", lambda sid, rng, row, **k: rows.append(row) or {})
+    assert telegram_raw_log.add_record("[X]", update_id=u, message_id=m) == m
+    assert rows[0][0] == u and rows[0][3] == m
+
+
+def test_route_module_wires_the_native_intake():
+    assert dao_route.native_intake is native_intake

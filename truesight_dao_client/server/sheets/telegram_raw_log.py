@@ -52,6 +52,16 @@ def _unique_id() -> str:
     return f"Edgar_{ts}_{n:03d}"
 
 
+def new_ids() -> tuple[str, str]:
+    """``(update_id, message_id)`` for a row about to be appended.
+
+    Generated up front only when a native flow must claim the submission before
+    the append (KAN-280, :mod:`native.intake`); otherwise :func:`add_record`
+    generates them itself, exactly as before.
+    """
+    return _unique_id(), _unique_id()
+
+
 def _row_present(message_id: str) -> bool:
     """Read-back guard: True if column D already holds ``message_id``.
 
@@ -75,13 +85,15 @@ def add_record(
     signature_verification: str | None = None,
     governor_authority: str = "",
     is_sentinel: str = "",
+    update_id: str | None = None,
+    message_id: str | None = None,
 ) -> str:
     """Append a row; returns the generated message_id (col D) so callers can
     reference it (e.g. ledger emit). Raises :class:`AppendFailure` on an
     unconfirmed append (never a silent ``""``)."""
-    message_id = _unique_id()
+    message_id = message_id or _unique_id()
     row = [
-        _unique_id(),  # A update_id
+        update_id or _unique_id(),  # A update_id
         chatroom_id,  # B
         chatroom_name,  # C
         message_id,  # D message_id

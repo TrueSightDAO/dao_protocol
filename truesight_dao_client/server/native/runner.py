@@ -24,7 +24,7 @@ import os
 from dataclasses import dataclass
 
 from ..config import get_settings
-from .base import FlowSpec, NativeContext, flows_for_tags
+from .base import FlowSpec, IntakeMeta, NativeContext, flows_for_tags
 from .locks import spreadsheet_lock
 from .shadow import record as record_shadow
 
@@ -41,6 +41,9 @@ SHADOWED = "shadowed"
 SUCCEEDED = "succeeded"
 DUPLICATE = "duplicate"
 FAILED = "failed"
+# An ``on`` flow that declares a claim but did not get one for this submission
+# (no intake meta, or its claim failed): Apps Script handles the event instead.
+DEFERRED = "deferred"
 
 
 @dataclass(frozen=True)
@@ -97,7 +100,7 @@ def resolve_mode(flow: str) -> str:
     return raw
 
 
-def _report(exc: BaseException, flow: str) -> None:
+def report(exc: BaseException, flow: str) -> None:
     """Log, and hand to Bugsnag when a key is configured. Never raises."""
     logger.exception("native: flow %s raised -- falling back to the Apps Script ping", flow)
     try:
@@ -108,6 +111,9 @@ def _report(exc: BaseException, flow: str) -> None:
         bugsnag.notify(exc)
     except Exception:  # pragma: no cover - reporting must not become the failure
         logger.warning("native: Bugsnag reporting itself failed for flow %s", flow, exc_info=True)
+
+
+_report = report  # the PR 2 name; tests and callers predating KAN-280 use it
 
 
 def _dedupe_key(spec: FlowSpec, text: str) -> str | None:
@@ -121,14 +127,16 @@ def _dedupe_key(spec: FlowSpec, text: str) -> str | None:
     return spec.dedupe_key(text)
 
 
-def _run_one(spec: FlowSpec, text: str, mode: str) -> RunResult:
+def _run_one(spec: FlowSpec, text: str, mode: str, intake: IntakeMeta | None = None) -> RunResult:
     """Run (or shadow, or duplicate-check) one flow. Raises on handler failure."""
     if spec.handler is None:
         raise RuntimeError(f"native flow {spec.name} has no handler")
     if spec.seen is not None and spec.seen(text):
         logger.info("native: flow %s duplicate for this submission -- not appending", spec.name)
         return RunResult(spec.name, mode, DUPLICATE)
-    ctx = NativeContext(text=text, flow=spec.name, mode=mode, dry_run=(mode == MODE_SHADOW))
+    ctx = NativeContext(
+        text=text, flow=spec.name, mode=mode, dry_run=(mode == MODE_SHADOW), intake=intake
+    )
     with spreadsheet_lock(spec.spreadsheet_id):
         # Re-check inside the lock: the probe above was outside it, so another
         # worker may have appended in between.
@@ -150,23 +158,50 @@ def _run_one(spec: FlowSpec, text: str, mode: str) -> RunResult:
     return RunResult(spec.name, mode, SHADOWED if mode == MODE_SHADOW else SUCCEEDED)
 
 
-def run_for_event(text: str) -> list[RunResult]:
-    """Attempt every native flow matching ``text``. Always returns; never raises."""
+def run_for_event(
+    text: str, intake: IntakeMeta | None = None, claimed: tuple[str, ...] = ()
+) -> list[RunResult]:
+    """Attempt every native flow matching ``text``. Always returns; never raises.
+
+    ``intake``/``claimed`` come from :mod:`intake`: an ``on`` flow that declares a
+    claim runs only when it holds one for this submission, and a failed run
+    releases it so the Apps Script cron processes the event instead.
+    """
     text = text or ""
     results: list[RunResult] = []
     try:
         specs = flows_for_tags(text)
     except Exception as exc:
-        _report(exc, "<registry>")
+        report(exc, "<registry>")
         return results
     for spec in specs:
         mode = resolve_mode(spec.name)
         if mode == MODE_OFF:
             results.append(RunResult(spec.name, mode, SKIPPED))
             continue
+        if mode == MODE_ON and spec.claim is not None and spec.name not in claimed:
+            logger.info("native: %s is on but unclaimed for this event -- deferring", spec.name)
+            results.append(RunResult(spec.name, mode, DEFERRED))
+            continue
         try:
-            results.append(_run_one(spec, text, mode))
+            results.append(_run_one(spec, text, mode, intake))
         except Exception as exc:
-            _report(exc, spec.name)
+            report(exc, spec.name)
             results.append(RunResult(spec.name, mode, FAILED, error=exc))
+            if spec.name in claimed and intake is not None:
+                _release(spec, intake)
     return results
+
+
+def _release(spec: FlowSpec, intake: IntakeMeta) -> None:
+    """Hand a failed claimed event back to Apps Script. Never raises."""
+    if spec.release is None:
+        logger.error(
+            "native: %s failed with no release hook -- event needs reprocessing", spec.name
+        )
+        return
+    try:
+        spec.release(intake)
+    except Exception as exc:
+        report(exc, spec.name)
+        logger.error("native: release FAILED for %s -- event needs manual reprocessing", spec.name)
