@@ -389,6 +389,24 @@ def _rows(spreadsheet_id: str, tab: str) -> list[list]:
     return sheets.get_values(spreadsheet_id, f"{_q(tab)}!A:AZ") or []
 
 
+def _is_claim_stub(row: list) -> bool:
+    """True for a row THIS module wrote as a claim marker, never a real planting.
+
+    The stub lives in the SunMint tab (it has to -- that tab is the only surface
+    the Apps Script cron dedupes on), which means it also lands in the belts the
+    native flow itself reads. Without this filter a claim would make its own
+    event look like a duplicate: ``is_seen`` would return True at the top of
+    ``runner._run_one`` and the flow would return DUPLICATE having written
+    nothing at all.
+    """
+    return _cell(row, COL_STATUS).strip() in (CLAIMED_BY, RELEASED_BY)
+
+
+def _without_stubs(rows: list) -> list:
+    """Drop this module's own claim markers from a belt read."""
+    return [r for r in rows if not _is_claim_stub(r)]
+
+
 def find_txids(spreadsheet_id: str) -> set[str]:
     """The set of request_transaction_id values already on the SunMint tab."""
     rows = _rows(spreadsheet_id, SUNMINT_TAB)
@@ -396,7 +414,11 @@ def find_txids(spreadsheet_id: str) -> set[str]:
     idx = _header_index(headers, "request_transaction_id")
     if idx < 0:
         return set()
-    return {str(r[idx]).strip() for r in rows[1:] if len(r) > idx and str(r[idx]).strip()}
+    return {
+        str(r[idx]).strip()
+        for r in _without_stubs(rows[1:])
+        if len(r) > idx and str(r[idx]).strip()
+    }
 
 
 def is_seen(text: str) -> bool:
@@ -611,13 +633,13 @@ def _chat_rows() -> list[list]:
 def processed_file_ids() -> set[str]:
     """Col H (Telegram File IDs) of the SunMint tab, minus blank/``N/A``."""
     rows = _rows(OPS_SHEET_ID, SUNMINT_TAB)
-    return {_cell(r, COL_FILE_IDS).strip() for r in rows[1:]} - {"", NA}
+    return {_cell(r, COL_FILE_IDS).strip() for r in _without_stubs(rows[1:])} - {"", NA}
 
 
 def processed_message_ids() -> set[str]:
     """Col D (Message ID) of the SunMint tab -- the secondary dedup guard."""
     rows = _rows(OPS_SHEET_ID, SUNMINT_TAB)
-    return {_cell(r, COL_MESSAGE_ID).strip() for r in rows[1:]} - {""}
+    return {_cell(r, COL_MESSAGE_ID).strip() for r in _without_stubs(rows[1:])} - {""}
 
 
 def processed_request_tx_ids() -> set[str]:

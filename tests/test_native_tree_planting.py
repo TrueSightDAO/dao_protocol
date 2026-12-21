@@ -45,7 +45,6 @@ OFFCHAIN_HEADERS = ["Date", "Description", "DAO Member Name", "Amount", "Invento
 RECEIPTS_HEADERS = ["h"] * 8
 CONTRIB_HEADERS = ["Name", "b", "c", "d", "Digital Signature"]
 CFR_HEADERS = ["h"] * 10 + ["request_transaction_id"]  # col K
-TRACK_HEADERS = ["h"] * 11
 
 # A REAL base64 public key: pk_hash() returns '' on a decode error (by
 # design -- a malformed signature must not break ingest), so a fake
@@ -100,7 +99,6 @@ class FakeSheets:
         self.receipts = [RECEIPTS_HEADERS]
         self.contribs = [CONTRIB_HEADERS, ["Gary Teh", "", "", "", SIG]]
         self.cfr = [CFR_HEADERS]
-        self.track = [TRACK_HEADERS]
         self.updates: list = []
         self.sids: list = []
 
@@ -125,6 +123,10 @@ class FakeSheets:
         if "Telegram Chat Logs" in rng:
             return self.chat
         if "SunMint Tree Planting" in rng:
+            # a COLUMN read (the claim-stub lookup): the real API returns one
+            # cell per row from row 2, not the whole tab
+            if rng.endswith("A2:A"):
+                return [[r[0] if r else ""] for r in self.sunmint[1:]]
             return self.sunmint
         if "offchain transactions" in rng:
             return self.offchain
@@ -134,8 +136,6 @@ class FakeSheets:
             return self.contribs
         if "'tree planting'" in rng:
             return self.cfr
-        if "Tree Planting Update" in rng:
-            return [[r[1]] if len(r) > 1 else [] for r in self.track[1:]]
         raise AssertionError(rng)
 
     def _tab(self, tab):
@@ -146,7 +146,6 @@ class FakeSheets:
             "Asset Receipts": self.receipts,
             "Contributors Digital Signatures": self.contribs,
             "tree planting": self.cfr,
-            "Tree Planting Update": self.track,
         }[tab]
 
     def append_row(self, sid, rng, row):
@@ -157,14 +156,43 @@ class FakeSheets:
             self.offchain.append(list(row))
         elif "'tree planting'" in rng:
             self.cfr.append(list(row))
-        elif "Tree Planting Update" in rng:
-            self.track.append(list(row))
         else:
             raise AssertionError(rng)
         return {}
 
+    def _grid_for(self, rng):
+        """The list backing the tab a range names -- so a batch_update can APPLY."""
+        if "SunMint Tree Planting" in rng:
+            return self.sunmint
+        if "Telegram Chat Logs" in rng:
+            return self.chat
+        if "'tree planting'" in rng:
+            return self.cfr
+        raise AssertionError(rng)
+
     def batch_update(self, sid, data):
+        """Record the payload AND apply it, the way the real API does -- a test
+        that reads the grid after a write is otherwise only testing this fake."""
         self.updates.append((sid, data))
+        for item in data:
+            rng = item["range"]
+            grid = self._grid_for(rng)
+            # only the START cell names the origin -- A2:W2 must resolve to
+            # row 2, not to "22"
+            head = rng.split("!")[1].split(":")[0]
+            letters = "".join(ch for ch in head if ch.isalpha())
+            col = 0
+            for ch in letters:
+                col = col * 26 + (ord(ch) - 64)
+            row = int("".join(ch for ch in head if ch.isdigit()))
+            while len(grid) < row:
+                grid.append([])
+            for offset, values in enumerate(item["values"]):
+                target = grid[row - 1 + offset]
+                while len(target) < col - 1 + len(values):
+                    target.append("")
+                for ci, value in enumerate(values):
+                    target[col - 1 + ci] = value
         return {}
 
     def update_cell(self, sid, rng, value):
@@ -583,19 +611,32 @@ def test_pk_hash_is_stable_and_empty_on_a_malformed_key():
 # --- claim / release ------------------------------------------------------------
 
 
-def test_claim_writes_the_update_id_marker_before_the_intake_row_exists(fake):
+def test_claim_appends_a_stub_row_carrying_both_of_the_crons_dedupe_belts(fake):
+    """The claim must be visible to the Apps Script cron, and the cron reads ONLY
+    the SunMint tab: getProcessedMessageIds (col D) and
+    getProcessedRequestTxIds_ (col V, header-located). The private tracking tab
+    the first draft used blocked nothing -- the cron would have appended its own
+    row for every claimed event."""
     tp.claim(META)
-    appended = fake.track[-1]
-    assert appended[1] == "Edgar_u_1"
-    assert appended[7] == tp.CLAIMED_BY
+    stub = fake.sunmint[-1]
+    assert stub[tp.COL_UPDATE_ID] == "Edgar_u_1"
+    assert stub[tp.COL_MESSAGE_ID] == "Edgar_m_1"
+    assert stub[tp.COL_STATUS] == tp.CLAIMED_BY
 
 
-def test_release_blanks_the_marker_so_the_apps_script_picks_the_event_up(fake):
+def test_claim_stub_puts_the_signed_txid_at_the_header_located_column(fake):
+    tp.claim(IntakeMeta(text=PLANTING_TEXT, update_id="Edgar_u_2", message_id="Edgar_m_2"))
+    assert fake.sunmint[-1][tp.COL_REQUEST_TX] == "e5f6txid"
+
+
+def test_release_blanks_both_belts_so_the_apps_script_picks_the_event_up(fake):
     tp.claim(META)
     tp.release(META)
-    written = fake.cells(tp.TRACKING_TAB)
-    assert "" in written.values()
-    assert tp.RELEASED_BY in written.values()
+    written = fake.cells(tp.SUNMINT_TAB)
+    assert written["A2"] == ""
+    assert written["D2"] == ""
+    assert written["V2"] == ""
+    assert written["M2"] == tp.RELEASED_BY
 
 
 def test_release_of_an_unknown_update_id_is_a_no_op(fake):
@@ -603,22 +644,55 @@ def test_release_of_an_unknown_update_id_is_a_no_op(fake):
     assert fake.updates == []
 
 
-def test_complete_stamps_the_script_name_and_the_row_number(fake):
+def test_handle_completes_the_stub_in_place_instead_of_appending_a_second_row(fake):
+    """The stub already carries this tree's txid. A second row beside it would
+    give tplResolveSunmintRowIndex_ two non-INVALID rows for one transaction --
+    it fails closed on ambiguity, so the tree could never be linked to its sold
+    QR bag."""
+    tp.claim(META)
+    assert len(fake.sunmint) == 2
+    tp.handle(_ctx())
+    assert len(fake.sunmint) == 2  # the stub was overwritten, not duplicated
+    completion = [d for _, data in fake.updates for d in data if d["range"].endswith("!A2:W2")]
+    assert len(completion) == 1
+    values = completion[0]["values"][0]
+    assert values[tp.COL_UPDATE_ID] == "Edgar_u_1"
+    assert values[tp.COL_STATUS] == "NEW"
+
+
+def test_a_claim_stub_never_makes_its_own_event_look_processed(fake):
+    """The stub has to live in the SunMint tab -- that is the only surface the
+    Apps Script cron dedupes on -- which means it also lands in the belts this
+    flow reads. If it counted, runner._run_one would return DUPLICATE on the
+    strength of our own marker and the planting would never be written."""
+    tp.claim(IntakeMeta(text=PLANTING_TEXT, update_id="Edgar_u_2", message_id="Edgar_m_2"))
+    assert tp.is_seen(PLANTING_TEXT) is False
+    assert tp.find_txids(tp.OPS_SHEET_ID) == set()
+    assert tp.processed_request_tx_ids() == set()
+    assert "Edgar_m_2" not in tp.processed_message_ids()
+    assert tp.processed_file_ids() == set()
+
+
+def test_a_completed_row_is_no_longer_a_stub_and_dedupes_normally(fake):
     tp.claim(META)
     tp.handle(_ctx())
-    written = fake.cells(tp.TRACKING_TAB)
-    assert tp.PROCESSED_BY in written.values()
-    assert 2 in written.values()  # the SunMint row number
+    assert tp._is_claim_stub(fake.sunmint[-1]) is False
+    assert tp._without_stubs(fake.sunmint[1:]) == fake.sunmint[1:]
 
 
-def test_tracking_tab_is_the_claim_marker_not_a_stub_row_in_the_public_tab(fake):
-    """A stub row carrying the txid in the SunMint tab would give the link
-    handler two non-INVALID rows for one transaction, and
-    tplResolveSunmintRowIndex_ fails closed on ambiguity -- the tree could never
-    be linked to its sold bag."""
+def test_is_claim_stub_is_false_for_an_ordinary_row(fake):
+    assert tp._is_claim_stub(["", "", "", "", "", "", "", "", "", "", "", "", "NEW"]) is False
+    assert tp._is_claim_stub([]) is False
+
+
+def test_stub_row_finds_the_claimed_row(fake):
     tp.claim(META)
-    assert len(fake.sunmint) == 1
-    assert len(fake.track) == 2
+    assert tp._stub_row("Edgar_u_1") == 2
+
+
+def test_tx_column_falls_back_to_v_when_the_header_is_absent(fake):
+    fake.sunmint[0] = ["h"] * 23
+    assert tp._tx_column() == tp.COL_REQUEST_TX
 
 
 # --- row numbering --------------------------------------------------------------
@@ -1079,9 +1153,10 @@ def test_is_seen_is_false_for_text_carrying_no_txid(fake):
     assert tp.is_seen("[TREE PLANTING EVENT]\n- Species: Cacao") is False
 
 
-def test_tracking_row_returns_none_when_no_row_matches(fake):
-    fake.track = [TRACK_HEADERS, ["x", "Edgar_someone_else"]]
-    assert tp._tracking_row("Edgar_u_1") is None
+def test_stub_row_returns_none_when_no_row_matches(fake):
+    fake.sunmint.append(["Edgar_someone_else", "", "", ""])
+    assert tp._stub_row("Edgar_u_1") is None
+    assert tp._stub_row("") is None
 
 
 def test_cell_past_the_end_of_a_short_row_is_empty():
