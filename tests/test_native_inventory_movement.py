@@ -267,36 +267,47 @@ def test_dry_run_computes_the_row_but_writes_nothing(fake):
 
 
 def test_handle_without_an_intake_row_does_nothing(fake):
-    assert im.handle(ctx(intake=None)).outcome == "skipped: no intake row to complete"
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx(intake=None))
+    assert str(exc.value) == "no intake row to complete"
     assert fake.updates == []
 
 
 def test_handle_reports_a_missing_telegram_chat_logs_row(fake, monkeypatch):
     monkeypatch.setattr(im, "_chat_row_for", lambda message_id: (0, None))
-    assert im.handle(ctx()).outcome == "skipped: Telegram Chat Logs row not found"
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert str(exc.value) == "Telegram Chat Logs row not found"
 
 
 def test_handle_skips_a_row_that_is_not_an_inventory_movement(fake):
     fake.chat = [chat_row(contribution="[SALES EVENT]\n- QR Code: X")]
-    assert im.handle(ctx()).outcome == "skipped: not an [INVENTORY MOVEMENT] row"
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert str(exc.value) == "not an [INVENTORY MOVEMENT] row"
 
 
 def test_handle_skips_a_row_whose_contribution_cell_is_not_text(fake):
     row = chat_row()
     row[6] = 1234
     fake.chat = [row]
-    assert im.handle(ctx()).outcome == "skipped: not an [INVENTORY MOVEMENT] row"
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert str(exc.value) == "not an [INVENTORY MOVEMENT] row"
 
 
 def test_handle_records_a_parse_error_as_the_outcome(fake):
     fake.chat = [chat_row(contribution="[INVENTORY MOVEMENT]\n- Manager Name: Kirsten")]
-    plan = im.handle(ctx())
-    assert plan.outcome == "skipped: Invalid report format: Missing required fields"
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert str(exc.value) == "Invalid report format: Missing required fields"
     assert fake.updates == []
 
 
 def test_handle_fails_loudly_when_the_claim_row_vanished(fake):
-    assert im.handle(ctx()).outcome == "skipped: claim row vanished"
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert str(exc.value) == "claim row vanished"
 
 
 def test_short_and_sparse_chat_rows_are_tolerated(fake):
@@ -789,8 +800,9 @@ def test_ambiguous_ledger_is_skipped_rather_than_booked(fake):
     message = MESSAGE.replace("Ceremonial Cacao", "Cacao AGL13 and AGL4")
     im.claim(IntakeMeta(text=message, update_id=UPDATE_ID, message_id=MESSAGE_ID))
     fake.chat[0] = chat_row(contribution=message)
-    plan = im.handle(ctx())
-    assert plan.outcome.startswith("skipped: routing guard: ambiguous")
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert str(exc.value).startswith("routing guard: ambiguous")
     assert fake.inventory[1][11] == "" and fake.inventory[1][12] == ""
 
 

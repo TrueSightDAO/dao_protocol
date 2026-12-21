@@ -173,6 +173,17 @@ def parse(report_text: str | None, qr_currency: str | None = None) -> InventoryR
 # --- sheet helpers -------------------------------------------------------------
 
 
+class InventoryMovementSkip(RuntimeError):
+    """Native declines this event AFTER the claim was written.
+
+    Raising (rather than returning a ``skipped:`` Plan) is load-bearing: the
+    runner only calls ``spec.release`` from its ``except Exception`` branch, so a
+    returned skip would leave the dedupe marker in ``Inventory Movement`` col A
+    with nothing booked -- and the GAS cron skips any update id already in col A
+    (process_movement_telegram_logs.js L1016/L1048). The event would be lost.
+    """
+
+
 @dataclass
 class Plan:
     """What one submission writes. Returned in every mode (shadow evidence)."""
@@ -350,29 +361,24 @@ def release(meta: IntakeMeta) -> None:
 def handle(ctx: NativeContext) -> Plan:
     """Complete the claimed ``Inventory Movement`` row from the intake row's content."""
     if ctx.intake is None:
-        return Plan(outcome="skipped: no intake row to complete")
+        raise InventoryMovementSkip("no intake row to complete")
     plan = Plan(update_id=ctx.intake.update_id)
     chat_row_number, chat_row = _chat_row_for(ctx.intake.message_id)
     if chat_row is None:
-        plan.outcome = "skipped: Telegram Chat Logs row not found"
-        return plan
+        raise InventoryMovementSkip("Telegram Chat Logs row not found")
     plan.chat_row = chat_row_number
     contribution = _chat_cell(chat_row, CHAT_CONTRIBUTION)
     if not isinstance(contribution, str) or not contribution.strip().startswith(EVENT_TAG):
-        plan.outcome = "skipped: not an [INVENTORY MOVEMENT] row"
-        return plan
+        raise InventoryMovementSkip("not an [INVENTORY MOVEMENT] row")
     report = parse(contribution)
     if report.error:
-        plan.outcome = f"skipped: {report.error}"
-        return plan
+        raise InventoryMovementSkip(report.error)
     ledger = resolve_ledger(report.currency, ledger_catalog(), report.ledger_prefix)
     if ledger.error:
-        plan.outcome = f"skipped: routing guard: {ledger.error}"
-        return plan
+        raise InventoryMovementSkip(f"routing guard: {ledger.error}")
     movement_row_number = _movement_row_for(ctx.intake.update_id)
     if movement_row_number is None:
-        plan.outcome = "skipped: claim row vanished"
-        return plan
+        raise InventoryMovementSkip("claim row vanished")
     row = build_movement_row(chat_row, report, ledger)
     plan.movement_row = movement_row_number
     plan.cells = {
