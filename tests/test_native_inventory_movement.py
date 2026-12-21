@@ -95,6 +95,10 @@ class FakeSheets:
         assert sid == im.OPS_SHEET_ID, sid
         if "Inventory Movement" in rng:
             return [[row[0] if row else ""] for row in self.inventory]
+        if "Telegram Chat Logs" in rng and "!O" in rng:
+            n = int(rng.split("!O")[1])
+            row = self.chat[n - 1] if 0 < n <= len(self.chat) else []
+            return [[row[14] if len(row) > 14 else ""]]
         if "Telegram Chat Logs" in rng:
             return self.chat
         raise AssertionError(rng)
@@ -415,6 +419,10 @@ class FakeBook:
         rows = self.books[(sid, tab)]
         if a1.endswith(":A"):
             return [[r[0] if r else ""] for r in rows]
+        if a1.startswith("O") and a1[1:].isdigit():
+            n = int(a1[1:])
+            row = rows[n - 1] if 0 < n <= len(rows) else []
+            return [[row[14] if len(row) > 14 else ""]]
         return rows
 
     def append_row_raw(self, sid, rng, row):
@@ -912,3 +920,72 @@ def test_a_failed_second_leg_is_stamped_error_and_never_retried(p2, caplog):
     assert "HALF-BOOKED" in caplog.text
     # A re-sweep of the row is a no-op: ERROR is not a pending status.
     assert settle() == []
+
+
+# --- attachments (GAS L1056/L1068-1074) --------------------------------------
+
+ATTACHED_MESSAGE = """[INVENTORY MOVEMENT]
+- Manager Name: Kirsten
+- Recipient Name: Gary Teh
+- Inventory Item: Ceremonial Cacao
+- QR Code: 2024OSCAR_20260121_12
+- Quantity: 3
+- Attached Filename: IMG_5274.jpeg
+- Destination Inventory File Location: https://github.com/TrueSightDAO/.github/tree/main/assets/inventory_1_img_5274.jpeg"""
+
+
+def test_parse_reads_the_two_attachment_lines():
+    report = im.parse(ATTACHED_MESSAGE)
+    assert report.attached_filename == "IMG_5274.jpeg"
+    assert report.destination.startswith("https://github.com/TrueSightDAO/.github/")
+
+
+def test_parse_leaves_the_attachment_fields_empty_when_absent():
+    report = im.parse(MESSAGE)
+    assert report.attached_filename == ""
+    assert report.destination == "AGL16"  # present here, but no filename -> gate stays shut
+
+
+def test_file_ids_come_from_the_row_before_the_movement_row(fake):
+    assert im._file_ids_for_chat_row(1) == []  # no previous row to read
+    fake.chat = [[*([""] * 14), "id1, id2 ,"], chat_row()]
+    assert im._file_ids_for_chat_row(2) == ["id1", "id2"]
+
+
+def test_file_ids_are_empty_when_the_previous_row_has_no_col_o(fake):
+    fake.chat = [[*([""] * 14)], chat_row()]
+    assert im._file_ids_for_chat_row(2) == []
+
+
+def test_the_upload_gate_needs_ids_a_filename_and_a_real_destination():
+    ok = im.InventoryReport(attached_filename="a.jpg", destination="https://x/y")
+    assert im.attachment_upload_pending(["f1"], ok) is True
+    assert im.attachment_upload_pending([], ok) is False
+    assert (
+        im.attachment_upload_pending(["f1"], im.InventoryReport(destination="https://x/y")) is False
+    )
+    no_dest = im.InventoryReport(attached_filename="a.jpg", destination="")
+    assert im.attachment_upload_pending(["f1"], no_dest) is False
+    marker = im.InventoryReport(attached_filename="a.jpg", destination="No file attached")
+    assert im.attachment_upload_pending(["f1"], marker) is False
+
+
+def test_handle_defers_an_event_whose_upload_gas_still_owns(fake):
+    fake.chat = [[*([""] * 14), "telegram_file_id"], chat_row(contribution=ATTACHED_MESSAGE)]
+    im.claim(IntakeMeta(text=ATTACHED_MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    fake.updates.clear()
+    with pytest.raises(im.InventoryMovementSkip, match="attachment upload pending for 1 file id"):
+        im.handle(ctx(text=ATTACHED_MESSAGE))
+    assert fake.updates == []  # nothing booked; the claim is released by the runner
+
+
+def test_handle_records_when_the_destination_is_no_file_attached(fake):
+    message = ATTACHED_MESSAGE.replace(
+        "- Destination Inventory File Location: https://github.com/TrueSightDAO/.github/tree/main/assets/inventory_1_img_5274.jpeg",
+        "- Destination Inventory File Location: No file attached",
+    )
+    fake.chat = [[*([""] * 14), "telegram_file_id"], chat_row(contribution=message)]
+    im.claim(IntakeMeta(text=message, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    fake.updates.clear()
+    plan = im.handle(ctx(text=message))
+    assert plan.outcome == "recorded" and plan.cells["I2"] == "Gary Teh"

@@ -111,6 +111,8 @@ class InventoryReport:
     currency: str = ""
     original_currency: str = ""
     ledger_prefix: str | None = None
+    attached_filename: str = ""
+    destination: str = ""
     error: str = ""
 
 
@@ -154,6 +156,17 @@ def parse(report_text: str | None, qr_currency: str | None = None) -> InventoryR
         item=item.replace("- Inventory Item:", "").strip() if item else "",
         qr_code=qr_code.replace("- QR Code:", "").strip() if qr_code else None,
         quantity=_parse_float(quantity_line.replace("- Quantity:", "").strip()),
+    )
+    # GAS L1068-1071: the two attachment lines are read straight off the text.
+    attached = _find(lines, "- Attached Filename:")
+    destination = _find(lines, "- Destination Inventory File Location:")
+    report.attached_filename = (
+        attached.replace("- Attached Filename:", "").strip() if attached else ""
+    )
+    report.destination = (
+        destination.replace("- Destination Inventory File Location:", "").strip()
+        if destination
+        else ""
     )
     # The QR code's own currency wins over the typed Inventory Item.
     report.currency = qr_currency or report.item
@@ -227,6 +240,40 @@ def _chat_row_for(message_id: str) -> tuple[int, list | None]:
 
 def _chat_cell(row: list, index: int) -> object:
     return row[index] if index < len(row) and row[index] is not None else ""
+
+
+NO_FILE_ATTACHED = "No file attached"
+
+
+def _file_ids_for_chat_row(chat_row_number: int) -> list[str]:
+    """Telegram file ids that belong to the message at ``chat_row_number``.
+
+    Port of GAS L1056: the ids live in col O of the row *before* the
+    ``[INVENTORY MOVEMENT]`` row, comma separated (one id per attached photo).
+    Read narrowly -- one cell -- because the rest of the tab is fetched by
+    :func:`_chat_row_for` already.
+    """
+    if chat_row_number <= 1:
+        return []
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(CHAT_LOGS_TAB)}!O{chat_row_number - 1}") or []
+    raw = rows[0][0] if rows and rows[0] else ""
+    return [part.strip() for part in str(raw).split(",") if part.strip()]
+
+
+def attachment_upload_pending(file_ids: list[str], report: InventoryReport) -> bool:
+    """True when GAS would upload files for this event (GAS L1074).
+
+    GAS: ``if (fileIdsString && attachedFilename && destination &&
+    destination !== 'No file attached')``. This slice has no GitHub uploader, and
+    it does not need one for Edgar-origin events -- the multipart bytes are
+    uploaded by Edgar's ingest before the row exists (verified: rows 732/733/799
+    carry col-O-less rows with GitHub-present assets). So when the gate is open
+    the upload has *not* happened, and native must hand the event back instead of
+    booking a row that points at a missing file.
+    """
+    if not file_ids or not report.attached_filename:
+        return False
+    return bool(report.destination) and report.destination != NO_FILE_ATTACHED
 
 
 MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
@@ -379,6 +426,11 @@ def handle(ctx: NativeContext) -> Plan:
     movement_row_number = _movement_row_for(ctx.intake.update_id)
     if movement_row_number is None:
         raise InventoryMovementSkip("claim row vanished")
+    file_ids = _file_ids_for_chat_row(chat_row_number)
+    if attachment_upload_pending(file_ids, report):
+        raise InventoryMovementSkip(
+            f"attachment upload pending for {len(file_ids)} file id(s) -- GAS L1074 owns this"
+        )
     row = build_movement_row(chat_row, report, ledger)
     plan.movement_row = movement_row_number
     plan.cells = {
