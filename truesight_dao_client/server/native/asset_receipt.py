@@ -18,13 +18,14 @@ is Code.gs:125 (``if (knownIds[updateId]) continue``) -- then, per event:
   3. writes the audit row that is also the dedupe key:
      [update_id, iso, currency, amount, fund_handler, offchain_row, status].
 
-REFUSAL (new in this port; GAS never had it). The shipment ledgers' Transactions
-cols C/E/F carry STRICT data validation against Entities/State (lesson
-2026-12-21: a ``setValues`` that fails validation leaves a half-written A:B row
-and retries every run). So the Fund Handler must be in the main ledger's
-'Entities' tab, and a currency that already exists in 'Currencies' must carry a
-non-empty State, BEFORE anything is written; otherwise the event is refused with
-a 'REFUSED: ...' audit row and no ledger leg at all.
+VALIDATION PRE-CHECK (new in this port; GAS never had it). A GAS ``setValues``
+that fails data validation leaves a half-written A:B row and retries every run
+(lesson 2026-12-21), so the target column's OWN DataValidation rule is read from
+the sheet before anything is appended. Only a rule with ``strict == true`` can
+reject a value; where strict is unset -- the live state of the main ledger's
+'offchain transactions' cols C and E -- the write is allowed and an unrecognised
+value is only logged as a warning. A strict rule that would reject the row
+refuses the whole event with a 'REFUSED: ...' audit row and no ledger leg.
 
 PARITY GAPS deliberately NOT ported in this PR (all three are read-side extras
 that cannot be derived from the submission text alone):
@@ -59,7 +60,6 @@ CHAT_LOGS_TAB = "Telegram Chat Logs"
 AUDIT_TAB = "Asset Receipts"
 CURRENCIES_TAB = "Currencies"
 OFFCHAIN_TAB = "offchain transactions"
-ENTITIES_TAB = "Entities"
 
 CLAIMED_MARK = "CLAIMED: Edgar native (KAN-305)"
 RELEASED_MARK = "RELEASED to Apps Script (KAN-305)"
@@ -202,47 +202,123 @@ def _tab_rows(tab: str) -> list:
     return sheets.get_values(MAIN_LEDGER_ID, f"{_q(tab)}!A:Z") or []
 
 
-def entities() -> set[str]:
-    """Every non-empty cell of the main ledger's 'Entities' tab, case-folded.
+def currency_names() -> set[str]:
+    """Case-folded names on the Currencies tab (col A) -- "does it exist yet?"."""
+    return {_cell(row, 0).casefold() for row in _tab_rows(CURRENCIES_TAB) if _cell(row, 0)}
 
-    Col C of the managed ledgers' Transactions tab validates against this list,
-    so membership is checked before a write rather than discovered by Sheets
-    (a validation failure leaves a half-written A:B row -- lesson 2026-12-21).
+
+# ------------------------------------------ ledger append eligibility (2026-12-21 lesson)
+# A GAS setValues that fails data validation leaves a HALF-WRITTEN A:B row and retries on
+# every run, so the native writer asks the target column's own DataValidation rule whether
+# the row it is about to append will be accepted.
+#
+# ONLY a rule with strict == true can reject a value. Where strict is unset -- the live
+# state of the main ledger's 'offchain transactions' (col C -> 'Contributors contact
+# information'!A4:A1218, col E -> Currencies!A2:A1006, verified 2026-12-21) -- Sheets
+# accepts any value, so an unrecognised value is a LOGGED WARNING, not a refusal. The rule
+# itself is read from the sheet: no allowlist is hardcoded here.
+OFFCHAIN_LEG_COLUMNS: tuple[tuple[str, int, str], ...] = (
+    ("fund_handler", 2, "C"),
+    ("currency", 4, "E"),
+)
+_RANGE_REF_RE = re.compile(
+    r"^=?\s*'?(?P<tab>[^'!]+)'?!\s*\$?(?P<c1>[A-Z]+)\$?(?P<r1>\d+)?"
+    r"(?::\s*\$?(?P<c2>[A-Z]+)\$?(?P<r2>\d+)?)?\s*$"
+)
+
+
+def _extract_rule(resp: dict) -> dict:
+    """The DataValidation of the single cell a spreadsheets.get(ranges=...) returns."""
+    grid = ((resp or {}).get("sheets") or [{}])[0]
+    data = (grid.get("data") or [{}])[0]
+    row = (data.get("rowData") or [{}])[0]
+    cell = (row.get("values") or [{}])[0]
+    return cell.get("dataValidation") or {}
+
+
+def validation_rules() -> dict[tuple[str, str, str], dict]:
+    """Read each offchain-leg column's DataValidation rule from the LIVE sheet.
+
+    Returns {(spreadsheet_id, tab, col_letter): rule}; ``strict`` decides refusal.
     """
-    names: set[str] = set()
-    for row in _tab_rows(ENTITIES_TAB):
-        for cell in row:
-            value = str(cell).strip()
-            if value:
-                names.add(value.casefold())
-    return names
-
-
-def currency_states() -> dict[str, str]:
-    """Currencies col A (case-folded name) -> its State cell.
-
-    The header is located by name so a banner row above it cannot shift the map;
-    a tab with no 'State' heading yields an empty map (in that case nothing is
-    verifiable, and an existing row is refused rather than written blind).
-    """
-    rows = _tab_rows(CURRENCIES_TAB)
-    header_i = None
-    state_c = None
-    for i, row in enumerate(rows):
-        for c, cell in enumerate(row):
-            if str(cell).strip().lower() == "state":
-                header_i, state_c = i, c
-                break
-        if header_i is not None:
-            break
-    if state_c is None:
-        return {}
-    out: dict[str, str] = {}
-    for row in rows[header_i + 1 :]:
-        name = _cell(row, 0)
-        if name:
-            out[name.casefold()] = _cell(row, state_c)
+    service = sheets.sheets_service()
+    out: dict[tuple[str, str, str], dict] = {}
+    for _, _, letter in OFFCHAIN_LEG_COLUMNS:
+        resp = (
+            service.spreadsheets()
+            .get(
+                spreadsheetId=MAIN_LEDGER_ID,
+                ranges=[f"{_q(OFFCHAIN_TAB)}!{letter}1"],
+                includeGridData=True,
+                fields="sheets(data(rowData(values(dataValidation))))",
+            )
+            .execute()
+        )
+        out[(MAIN_LEDGER_ID, OFFCHAIN_TAB, letter)] = _extract_rule(resp)
     return out
+
+
+def _rule_allowlist(spreadsheet_id: str, rule: dict, cache: dict) -> set[str] | None:
+    """The values ``rule`` permits, or None when its condition cannot be resolved.
+
+    ONE_OF_LIST carries the values inline; ONE_OF_RANGE carries a range reference whose
+    cells are read from the sheet (cached across the two columns of one handle() call).
+    """
+    condition = rule.get("condition") or {}
+    values = [(v or {}).get("userEnteredValue", "") for v in (condition.get("values") or [])]
+    kind = condition.get("type")
+    if kind == "ONE_OF_LIST":
+        return {str(v).strip() for v in values if str(v).strip()}
+    if kind != "ONE_OF_RANGE" or not values:
+        return None
+    match = _RANGE_REF_RE.match(str(values[0] or ""))
+    if not match:
+        return None
+    tab = match.group("tab").strip()
+    rng = f"{match.group('c1')}{match.group('r1') or ''}"
+    if match.group("c2"):
+        rng = f"{rng}:{match.group('c2')}{match.group('r2') or ''}"
+    key = (spreadsheet_id, tab, rng)
+    if key not in cache:
+        rows = sheets.get_values(spreadsheet_id, f"{_q(tab)}!{rng}") or []
+        cache[key] = {_cell(row, 0) for row in rows if _cell(row, 0)}
+    return cache[key]
+
+
+def leg_validation(event: Event, rules: dict | None = None) -> tuple[list[str], list[str]]:
+    """(refusals, warnings) for the offchain leg that is about to be appended.
+
+    A STRICT rule that does not list the value refuses the event -- nothing is written.
+    A non-strict rule (the live state of both columns) only logs a warning.
+    """
+    table = validation_rules() if rules is None else rules
+    refusals: list[str] = []
+    warnings: list[str] = []
+    cache: dict = {}
+    for field_name, _, letter in OFFCHAIN_LEG_COLUMNS:
+        value = str(getattr(event, field_name) or "").strip()
+        if not value:
+            continue
+        rule = table.get((MAIN_LEDGER_ID, OFFCHAIN_TAB, letter)) or {}
+        if not rule:
+            continue
+        allow = _rule_allowlist(MAIN_LEDGER_ID, rule, cache)
+        if allow is not None and value in allow:
+            continue
+        where = f"'{OFFCHAIN_TAB}' col {letter}"
+        if rule.get("strict"):
+            refusals.append(
+                f"{where}: {value!r} is not among the values the column's STRICT data "
+                f"validation permits -- Sheets would reject the row (a failed setValues "
+                f"leaves a half-written A:B row that retries every run), so the event is "
+                f"refused before anything is written"
+            )
+        else:
+            warnings.append(
+                f"{where}: {value!r} is not in the column's data validation allowlist, but "
+                f"the rule is not strict, so the write is allowed (warning only)"
+            )
+    return refusals, warnings
 
 
 @dataclass
@@ -285,30 +361,12 @@ def _close(plan: Plan, now: str, status: str) -> Plan:
     return plan
 
 
-def refusal_reasons(event: Event) -> list[str]:
-    """Why this write would fail Sheets data validation -- checked BEFORE writing."""
-    reasons: list[str] = []
-    if event.fund_handler.casefold() not in entities():
-        reasons.append(
-            f"Fund Handler {event.fund_handler!r} is not in the {ENTITIES_TAB} tab of the "
-            f"main ledger -- a write to '{OFFCHAIN_TAB}' col C would fail data validation"
-        )
-    states = currency_states()
-    key = event.currency.casefold()
-    if not is_test_currency(event.currency) and key in states and not states[key]:
-        reasons.append(
-            f"Currency {event.currency!r} exists in {CURRENCIES_TAB} with an empty State -- "
-            f"a write to '{OFFCHAIN_TAB}' col E would fail data validation"
-        )
-    return reasons
-
-
 def _next_offchain_row() -> int:
     rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(OFFCHAIN_TAB)}!A:A") or []
     return len(rows) + 1
 
 
-def build_plan(event: Event, update_id: str, now: str) -> Plan:
+def build_plan(event: Event, update_id: str, now: str, rules: dict | None = None) -> Plan:
     """Decide, and describe every cell / leg, without writing anything."""
     plan = Plan(
         update_id=update_id,
@@ -323,11 +381,12 @@ def build_plan(event: Event, update_id: str, now: str) -> Plan:
     if quantity is None or quantity <= 0:
         return _close(plan, now, "SKIPPED: invalid amount")
     plan.quantity = quantity
-    reasons = refusal_reasons(event)
-    if reasons:
+    refusals, warnings = leg_validation(event, rules)
+    plan.notes.extend(warnings)
+    if refusals:
         plan.outcome = "REFUSED"
-        plan.reason = "; ".join(reasons)
-        plan.refused.extend(reasons)
+        plan.reason = "; ".join(refusals)
+        plan.refused.extend(refusals)
         plan.audit_row = _audit(plan, now, "REFUSED: " + plan.reason)
         return plan
     plan.unit_cost = parse_landed_cost_from_description(event.description) or quantity
@@ -335,7 +394,7 @@ def build_plan(event: Event, update_id: str, now: str) -> Plan:
         plan.notes.append(
             f"QA GUARD: skipped Currencies rate row for test currency {event.currency!r}"
         )
-    elif event.currency.casefold() not in currency_states():
+    elif event.currency.casefold() not in currency_names():
         plan.currency_rate_row = [event.currency, plan.unit_cost]
     plan.offchain_row_number = _next_offchain_row()
     plan.offchain_row = [

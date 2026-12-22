@@ -17,6 +17,10 @@ import pytest
 
 from truesight_dao_client.server.native import asset_receipt as ar
 
+# The autouse _install_fake fixture patches ar.validation_rules to the live-shape
+# rules, so keep a handle on the real one for the test that exercises it.
+REAL_VALIDATION_RULES = ar.validation_rules
+
 OPS = ar.OPS_SHEET_ID
 MAIN = ar.MAIN_LEDGER_ID
 
@@ -99,12 +103,16 @@ class FakeSheets:
                 row[c1 - 1 + offset] = value
 
 
-def _tabs(audit=None, offchain=None, entities=None, currencies=None):
+CONTRIBUTORS_TAB = "Contributors contact information"
+CONTRIBUTORS_ROWS = [["Contributors"], [], [], ["Gary Teh"], ["Kirsten"]]
+
+
+def _tabs(audit=None, offchain=None, currencies=None, contributors=None):
     return {
         (OPS, ar.AUDIT_TAB): audit if audit is not None else [list(ar.AUDIT_HEADERS)],
         (MAIN, ar.OFFCHAIN_TAB): offchain if offchain is not None else [OFFCHAIN_HEADERS],
-        (MAIN, ar.ENTITIES_TAB): (
-            entities if entities is not None else [["Gary Teh", "", " "], ["Kirsten"]]
+        (MAIN, CONTRIBUTORS_TAB): (
+            contributors if contributors is not None else [list(r) for r in CONTRIBUTORS_ROWS]
         ),
         (MAIN, ar.CURRENCIES_TAB): (
             currencies if currencies is not None else [list(r) for r in CURRENCIES_ROWS]
@@ -127,8 +135,55 @@ def _install_fake(monkeypatch):
     monkeypatch.setattr(ar.sheets, "get_values", fs.get_values)
     monkeypatch.setattr(ar.sheets, "append_row_raw", fs.append_row_raw)
     monkeypatch.setattr(ar.sheets, "batch_update", fs.batch_update)
+    monkeypatch.setattr(ar, "validation_rules", lambda: LIVE_RULES)
     FAKE.s = fs
     return fs
+
+
+# ------------------------------------- the DataValidation rules, as the live sheet has them
+def _rule(ref=None, strict=False, kind="ONE_OF_RANGE"):
+    values = [{"userEnteredValue": ref}] if ref is not None else []
+    return {"condition": {"type": kind, "values": values}, "strict": strict}
+
+
+CONTRIB_RANGE = "='Contributors contact information'!$A$4:$A$10"
+CURRENCIES_RANGE = "=Currencies!$A$2:$A$10"
+# Live state 2026-12-21: both offchain-leg columns validate against a range, neither strict.
+LIVE_RULES = {
+    (MAIN, ar.OFFCHAIN_TAB, "C"): _rule(CONTRIB_RANGE),
+    (MAIN, ar.OFFCHAIN_TAB, "E"): _rule(CURRENCIES_RANGE),
+}
+STRICT_RULES = {
+    (MAIN, ar.OFFCHAIN_TAB, "C"): _rule(CONTRIB_RANGE, strict=True),
+    (MAIN, ar.OFFCHAIN_TAB, "E"): _rule(CURRENCIES_RANGE, strict=True),
+}
+
+
+class _Exec:
+    def __init__(self, resp):
+        self.resp = resp
+
+    def execute(self):
+        return self.resp
+
+
+class _Spreadsheets:
+    def __init__(self, calls, resp):
+        self.calls = calls
+        self.resp = resp
+
+    def get(self, **kwargs):
+        self.calls.append(kwargs)
+        return _Exec(self.resp)
+
+
+class _Service:
+    def __init__(self, calls, resp):
+        self.calls = calls
+        self.resp = resp
+
+    def spreadsheets(self):
+        return _Spreadsheets(self.calls, self.resp)
 
 
 RECEIPT = """[ASSET RECEIPT EVENT]
@@ -239,59 +294,154 @@ def test_known_update_ids_is_audit_col_a(monkeypatch):
     assert ar.audit_row_for("") is None
 
 
-# --------------------------------------------- Entities / State pre-write check
-def test_entities_is_case_folded_and_skips_blanks():
-    assert ar.entities() == {"gary teh", "kirsten"}
+# -------------------------------------------- data validation pre-check (2026-12-21)
+def test_extract_rule_walks_the_grid_shape():
+    resp = {
+        "sheets": [{"data": [{"rowData": [{"values": [{"dataValidation": {"strict": True}}]}]}]}]
+    }
+    assert ar._extract_rule(resp) == {"strict": True}
 
 
-def test_currency_states_maps_name_to_state():
-    states = ar.currency_states()
-    assert states["cacao beans"] == "Active"
-    assert states["archived asset"] == ""
-    assert states["short row"] == ""  # a short row cannot shift the State column
+@pytest.mark.parametrize(
+    "resp",
+    [
+        {},
+        {"sheets": []},
+        {"sheets": [{}]},
+        {"sheets": [{"data": [{}]}]},
+        {"sheets": [{"data": [{"rowData": [{}]}]}]},
+        {"sheets": [{"data": [{"rowData": [{"values": [{}]}]}]}]},
+    ],
+)
+def test_extract_rule_missing_layers_is_an_empty_rule(resp):
+    assert ar._extract_rule(resp) == {}
 
 
-def test_currency_states_without_a_state_heading_is_empty(monkeypatch):
-    fs = FakeSheets(_tabs(currencies=[["Currency", "Price"], ["Cacao Beans", "5"]]))
-    monkeypatch.setattr(ar.sheets, "get_values", fs.get_values)
-    assert ar.currency_states() == {}
+def test_validation_rules_reads_both_columns_with_grid_data(monkeypatch):
+    monkeypatch.setattr(ar, "validation_rules", REAL_VALIDATION_RULES)
+    calls: list[dict] = []
+    resp = {"sheets": [{"data": [{"rowData": [{"values": [{"dataValidation": {"x": 1}}]}]}]}]}
+    monkeypatch.setattr(ar.sheets, "sheets_service", lambda *a, **k: _Service(calls, resp))
+    rules = ar.validation_rules()
+    assert set(rules) == {
+        (MAIN, ar.OFFCHAIN_TAB, "C"),
+        (MAIN, ar.OFFCHAIN_TAB, "E"),
+    }
+    assert [c["ranges"] for c in calls] == [
+        [f"{ar._q(ar.OFFCHAIN_TAB)}!C1"],
+        [f"{ar._q(ar.OFFCHAIN_TAB)}!E1"],
+    ]
+    assert calls[0]["includeGridData"] is True
+    assert calls[0]["fields"].startswith("sheets(data(rowData(values(dataValidation)")
 
 
-def test_refuses_when_the_fund_handler_is_not_in_entities():
+def test_rule_allowlist_one_of_list_is_inline_and_skips_blanks():
+    rule = _rule(kind="ONE_OF_LIST")
+    rule["condition"]["values"] = [
+        {"userEnteredValue": "Cacao Beans"},
+        {"userEnteredValue": "  "},
+    ]
+    assert ar._rule_allowlist(MAIN, rule, {}) == {"Cacao Beans"}
+
+
+def test_rule_allowlist_of_an_unsupported_condition_is_none():
+    assert ar._rule_allowlist(MAIN, _rule(kind="TEXT_CONTAINS"), {}) is None
+    assert ar._rule_allowlist(MAIN, _rule(), {}) is None  # ONE_OF_RANGE, no value
+    assert ar._rule_allowlist(MAIN, _rule("not a range"), {}) is None
+
+
+def test_rule_allowlist_reads_the_referenced_range_once():
+    cache: dict = {}
+    rule = _rule(CURRENCIES_RANGE)
+    first = ar._rule_allowlist(MAIN, rule, cache)
+    assert "Cacao Beans" in first
+    assert ar._rule_allowlist(MAIN, rule, cache) is first  # second call is cached
+    assert len(cache) == 1
+
+
+def test_rule_allowlist_handles_a_single_cell_reference():
+    # No ':' at all -- c1/r1 only, the c2 branch is not taken.
+    assert "Cacao Beans" in ar._rule_allowlist(MAIN, _rule("=Currencies!$A$2"), {})
+
+
+def test_rule_allowlist_handles_column_only_and_open_ended_ranges():
+    assert "Cacao Beans" in ar._rule_allowlist(MAIN, _rule("=Currencies!$A:$A"), {})
+    assert "Cacao Beans" in ar._rule_allowlist(MAIN, _rule("=Currencies!$A$2:$A"), {})
+
+
+def test_leg_validation_accepts_a_value_the_strict_rule_lists():
+    refusals, warnings = ar.leg_validation(ar.parse(RECEIPT), STRICT_RULES)
+    assert (refusals, warnings) == ([], [])
+
+
+def test_leg_validation_skips_blank_fields_and_columns_with_no_rule():
+    assert ar.leg_validation(ar.Event(), LIVE_RULES) == ([], [])
+    # only col C carries a rule here; the currency column is simply not checked
+    refusals, warnings = ar.leg_validation(ar.parse(RECEIPT), LIVE_RULES)
+    assert (refusals, warnings) == ([], [])
+
+
+def test_leg_validation_non_strict_rule_warns_but_does_not_refuse():
     event = ar.parse(RECEIPT.replace("Gary Teh", "Nobody At All"))
-    assert event.fund_handler == "Nobody At All"
-    reasons = ar.refusal_reasons(event)
-    assert len(reasons) == 1
-    assert "Entities" in reasons[0]
+    refusals, warnings = ar.leg_validation(event, LIVE_RULES)
+    assert refusals == []
+    assert len(warnings) == 1
+    assert "not strict" in warnings[0]
+    assert "Nobody At All" in warnings[0]
+
+
+def test_leg_validation_strict_rule_refuses_each_bad_column():
+    event = ar.parse(RECEIPT.replace("Gary Teh", "Nobody At All"))
+    event.currency = "Ghost Asset"
+    refusals, warnings = ar.leg_validation(event, STRICT_RULES)
+    assert warnings == []
+    assert len(refusals) == 2
+    assert all("STRICT data" in r for r in refusals)
+
+
+def test_leg_validation_strict_rule_with_an_unresolvable_allowlist_refuses():
+    rules = {
+        (MAIN, ar.OFFCHAIN_TAB, "E"): {
+            "condition": {"type": "TEXT_CONTAINS", "values": []},
+            "strict": True,
+        }
+    }
+    refusals, _warnings = ar.leg_validation(ar.parse(RECEIPT), rules)
+    assert len(refusals) == 1
+
+
+def test_leg_validation_reads_the_rules_itself_when_not_given_any():
+    refusals, warnings = ar.leg_validation(ar.parse(RECEIPT))
+    assert (refusals, warnings) == ([], [])
+
+
+def test_a_strict_rule_refuses_the_event_and_plans_no_leg(monkeypatch):
+    monkeypatch.setattr(ar, "validation_rules", lambda: STRICT_RULES)
+    event = ar.parse(RECEIPT.replace("Gary Teh", "Nobody At All"))
     plan = ar.build_plan(event, "Edgar_9", "2026-12-21T00:00:00Z")
     assert plan.outcome == "REFUSED"
+    assert plan.refused and len(plan.refused) == 1
     assert plan.offchain_row == []  # no leg, no half-written row
     assert plan.currency_rate_row == []
     assert plan.audit_row[0] == "Edgar_9"
-    assert plan.audit_row[6].startswith("REFUSED: Fund Handler")
+    assert plan.audit_row[6].startswith("REFUSED: ")
 
 
-def test_refuses_when_an_existing_currency_has_no_state():
-    event = ar.parse(RECEIPT.replace("Cacao Beans", "Archived Asset"))
-    reasons = ar.refusal_reasons(event)
-    assert len(reasons) == 1
-    assert "empty State" in reasons[0]
+def test_a_non_strict_rule_warns_and_still_plans_the_leg():
+    event = ar.parse(RECEIPT.replace("Gary Teh", "Nobody At All"))
+    plan = ar.build_plan(event, "Edgar_w", "2026-12-21T00:00:00Z")
+    assert plan.outcome == "OK"
+    assert any("not strict" in note for note in plan.notes)
+    assert plan.offchain_row[2] == "Nobody At All"
 
 
-def test_both_refusals_are_reported_together():
-    event = ar.parse(RECEIPT.replace("Cacao Beans", "Archived Asset").replace("Gary", "Guy"))
-    plan = ar.build_plan(event, "Edgar_8", "2026-12-21T00:00:00Z")
-    assert len(plan.refused) == 2
-    assert "; " in plan.reason
-
-
-def test_test_currency_skips_the_state_check_and_gets_no_rate_row():
+def test_test_currency_gets_no_rate_row_and_only_a_warning():
     event = ar.parse(RECEIPT.replace("Cacao Beans", "Widget (Test)"))
-    assert ar.refusal_reasons(event) == []
     plan = ar.build_plan(event, "Edgar_7", "2026-12-21T00:00:00Z")
     assert plan.outcome == "OK"
     assert plan.currency_rate_row == []
     assert any("QA GUARD" in note for note in plan.notes)
+    assert any("not strict" in note for note in plan.notes)
 
 
 # ------------------------------------------------------------------ build_plan
@@ -426,11 +576,12 @@ def test_handle_without_intake_appends_a_standalone_audit_row():
     assert audit[0] == ""
 
 
-def test_handle_writes_only_the_audit_row_when_refused():
+def test_handle_writes_only_the_audit_row_when_refused(monkeypatch):
+    monkeypatch.setattr(ar, "validation_rules", lambda: STRICT_RULES)
     ar.handle(_ctx(RECEIPT.replace("Gary Teh", "Nobody At All")))
     assert FAKE.s.tabs[(MAIN, ar.OFFCHAIN_TAB)] == [OFFCHAIN_HEADERS]
     audit = FAKE.s.tabs[(OPS, ar.AUDIT_TAB)][-1]
-    assert audit[6].startswith("REFUSED: Fund Handler")
+    assert audit[6].startswith("REFUSED: ")
 
 
 def test_dedupe_key_names_the_submission():
@@ -456,9 +607,12 @@ def test_parse_reads_the_product_image_and_landing_page_labels():
     assert event.landing_page == "https://lp.example/beans"
 
 
-def test_currency_states_skips_a_row_whose_name_cell_is_blank():
+def test_currency_names_is_case_folded_and_skips_a_row_with_no_name():
     # CURRENCIES_ROWS carries an ["", "Orphan State Asset", "Live"] row: no name -> no entry.
-    assert "orphan state asset" not in " ".join(ar.currency_states())
+    names = ar.currency_names()
+    assert {"cacao beans", "archived asset"} <= names
+    assert "" not in names
+    assert "orphan state asset" not in " ".join(names)
 
 
 def test_handle_with_no_audit_row_writes_nothing(monkeypatch):
@@ -472,7 +626,7 @@ def test_handle_with_no_audit_row_writes_nothing(monkeypatch):
 
 def test_handle_writes_the_leg_but_no_rate_row_for_a_test_currency():
     plan = ar.handle(_ctx(RECEIPT.replace("Cacao Beans", "Widget (Test)")))
-    assert plan.notes and "QA GUARD" in plan.notes[0]
+    assert any("QA GUARD" in note for note in plan.notes)
     assert not any(a[1] == ar.CURRENCIES_TAB for a in FAKE.s.appends)
     assert FAKE.s.appends[-1][1] == ar.OFFCHAIN_TAB
 
