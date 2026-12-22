@@ -96,7 +96,6 @@ STRIPE_TRACKING = 13  # N
 STRIPE_QR = 15  # P
 
 STATUS_IGNORED = "IGNORED"
-BOOKING_MARKER = "EDGAR BOOKING (KAN-290)"  # == sales_main_ledger.BOOKING_MARKER
 CLAIMED_BY = "Edgar native (KAN-289) - claimed"
 RELEASED_BY = "Edgar native (KAN-289) - released to Apps Script"
 
@@ -445,22 +444,29 @@ def build_plan(meta: IntakeMeta, now: datetime) -> Plan:
         sale.buyer_name,
         sale.buyer_email,
     ]
-    if _booking_handoff(ledger):
-        # KAN-290: hand the sale straight to native booking -- a non-blank J means the
-        # Apps Script tokenizer never sees it as bookable, so only one writer can book it.
-        plan.sales_row[9] = BOOKING_MARKER
+    # KAN-290/291: hand the sale straight to native booking -- a non-blank J means the
+    # Apps Script tokenizers never see it as bookable, so only one writer can book it.
+    plan.sales_row[9] = _booking_handoff(ledger)
     plan.outcome = "CAPTURED"
     plan.sold_by = sold_by
     plan.notify_chat_id = _cell(chat, CL_CHAT_ID)
     return plan
 
 
-def _booking_handoff(ledger: str) -> bool:
-    """True when native AGL4 booking (KAN-290) is ON and this sale books to agl4."""
-    from .runner import MODE_ON, resolve_mode
-    from .sales_main_ledger import FLOW as BOOKING_FLOW, is_agl4
+def _booking_handoff(ledger: str) -> str:
+    """The col J hand-over marker for the native booking flow that owns this sale, or ''.
 
-    return is_agl4(ledger) and resolve_mode(BOOKING_FLOW) == MODE_ON
+    agl4 -> KAN-290 main ledger; any other named ledger -> KAN-291 managed ledgers. Only
+    when that flow is ON; otherwise J stays blank and the Apps Script tokenizers book it.
+    """
+    from . import sales_main_ledger as main, sales_managed_ledger as managed
+    from .runner import MODE_ON, resolve_mode
+
+    if main.is_agl4(ledger):
+        return main.BOOKING_MARKER if resolve_mode(main.FLOW) == MODE_ON else ""
+    if managed.is_managed(ledger):
+        return managed.BOOKING_MARKER if resolve_mode(managed.FLOW) == MODE_ON else ""
+    return ""
 
 
 def _stripe_writes(sale: Sale) -> dict:
