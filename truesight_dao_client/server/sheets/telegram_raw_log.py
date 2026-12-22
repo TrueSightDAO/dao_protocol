@@ -87,6 +87,7 @@ def add_record(
     is_sentinel: str = "",
     update_id: str | None = None,
     message_id: str | None = None,
+    api_response: str | None = None,
 ) -> str:
     """Append a row; returns the generated message_id (col D) so callers can
     reference it (e.g. ledger emit). Raises :class:`AppendFailure` on an
@@ -110,7 +111,7 @@ def add_record(
         "",  # M N O
         signature_verification,  # P
         None,  # Q status_info
-        None,  # R api_response
+        api_response,  # R api_response (KAN-288: a native flow's dedupe marker)
         str(governor_authority or ""),  # S
         str(is_sentinel or ""),  # T
     ]

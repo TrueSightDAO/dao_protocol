@@ -120,6 +120,10 @@ class FlowSpec:
     release: ClaimFn | None = None
     open_claims: OpenClaimsFn | None = None
     replaces_actions: tuple[str, ...] = ()
+    # KAN-288: a cron whose ONLY dedupe gate is Telegram Chat Logs col R of the intake
+    # row itself. The submit route writes this value into col R as the row is appended
+    # (a claim cannot: the row does not exist yet). Empty for every other flow.
+    intake_marker: str = ""
 
 
 class NotApplicable(Exception):
