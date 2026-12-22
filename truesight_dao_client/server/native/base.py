@@ -42,6 +42,7 @@ native path. Flows arrive one per ticket in KAN-282 onwards.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -132,6 +133,18 @@ class NotApplicable(Exception):
     The runner records the flow as SKIPPED -- not FAILED, not reported -- and the
     flow's Apps Script targets fire exactly as they would with the flow off.
     """
+
+
+# KAN-285: Edgar's default SA (edgar-dapp-listener) can EDIT only MAIN and AGL16; the
+# agroverse-ledger-manager SA edits every Shipment Ledger Listing col AB ledger (audited
+# 2026-12-22) and is the DAO's ledger-write identity. Its key is already on Edgar for the
+# CFR program sheet, so every managed-ledger read/write goes through it.
+LEDGER_WRITER_SA_ENV = "DAO_PROTOCOL_CFR_PROGRAM_SA_JSON"
+
+
+def managed_ledger_key() -> str | None:
+    """Key path for managed-ledger I/O; None (the default SA) when unset."""
+    return os.environ.get(LEDGER_WRITER_SA_ENV, "").strip() or None
 
 
 REGISTRY: dict[str, FlowSpec] = {}
