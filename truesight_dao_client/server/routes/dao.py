@@ -24,6 +24,7 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
 
 from .. import dispatch, email_registration
+from ..jobs import queue as job_queue
 from ... import validators
 from ..config import get_settings
 from ..crypto import blind_index, verify
@@ -847,7 +848,17 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
             dispatch_kwargs.update(intake=intake_meta, claimed=claimed)
         # The signer is resolved in the background task, not here, so the two extra
         # sheet reads never delay the DApp's response.
-        background.add_task(_dispatch_verified, text, verification_result, dispatch_kwargs)
+        # KAN-293: durable when DAO_PROTOCOL_QUEUE=on (RQ worker, retries, survives a
+        # web-process crash); otherwise -- and whenever Redis is unreachable -- exactly
+        # today's BackgroundTasks path.
+        job_queue.submit(
+            background,
+            _dispatch_verified,
+            text,
+            verification_result,
+            dispatch_kwargs,
+            job_key=job_queue.job_id_for(text, intake_meta),
+        )
 
     return JSONResponse({
         "status": "ok",

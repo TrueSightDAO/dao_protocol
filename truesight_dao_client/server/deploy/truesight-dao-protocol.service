@@ -24,6 +24,8 @@ EnvironmentFile=-/home/ubuntu/dao_protocol/.env
 Environment=DAO_PROTOCOL_ENVIRONMENT=production
 Environment=DAO_PROTOCOL_HOST=0.0.0.0
 Environment=DAO_PROTOCOL_PORT=8010
+# KAN-312: print a Python traceback on SIGSEGV/SIGABRT instead of dying silently.
+Environment=PYTHONFAULTHANDLER=1
 ExecStart=/home/ubuntu/dao_protocol/.venv/bin/truesight-dao-protocol-server
 Restart=on-failure
 RestartSec=3

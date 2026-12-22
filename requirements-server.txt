@@ -15,6 +15,9 @@ python-multipart>=0.0.6
 stripe>=7.0.0
 httpx>=0.27.0
 bugsnag>=4.7.0
+# KAN-293 durable job queue (RQ + the Edgar-local Redis); only used when DAO_PROTOCOL_QUEUE=on.
+rq>=2.0,<3
+redis>=5,!=6.0.0
 
 # Watermark GPS reader -- POST /dao/read_watermark_gps (A1.1 of
 # plans/TREE_PLANTING_PHOTO_GPS_CAPTURE_PLAN.md). The vendored reader lazy-imports both

@@ -1,0 +1,25 @@
+# /etc/systemd/system/truesight-dao-worker.service
+# KAN-293: the RQ worker for Edgar's durable job queue (queues: native, default).
+# Needs the local Redis (redis-server with redis-dao-queue.conf) running first.
+#   sudo cp truesight-dao-worker.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now truesight-dao-worker
+# Jobs are only enqueued when DAO_PROTOCOL_QUEUE=on in .env; with it off the worker idles.
+
+[Unit]
+Description=TrueSight DAO protocol job worker (RQ)
+After=network-online.target redis-server.service
+Wants=network-online.target redis-server.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/dao_protocol
+EnvironmentFile=-/home/ubuntu/dao_protocol/.env
+Environment=DAO_PROTOCOL_ENVIRONMENT=production
+Environment=PYTHONFAULTHANDLER=1
+ExecStart=/home/ubuntu/dao_protocol/.venv/bin/truesight-dao-worker
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
