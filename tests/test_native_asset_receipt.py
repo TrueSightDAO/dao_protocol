@@ -20,6 +20,9 @@ from truesight_dao_client.server.native import asset_receipt as ar
 # The autouse _install_fake fixture patches ar.validation_rules to the live-shape
 # rules, so keep a handle on the real one for the test that exercises it.
 REAL_VALIDATION_RULES = ar.validation_rules
+# the autouse fixture replaces sheets.sort_range with the fake, so the tests that
+# exercise the REAL base.sort_range must reach it through this alias
+REAL_SORT_RANGE = ar.sheets.sort_range
 
 OPS = ar.OPS_SHEET_ID
 MAIN = ar.MAIN_LEDGER_ID
@@ -64,6 +67,7 @@ class FakeSheets:
         self.tabs = tabs
         self.appends: list[tuple] = []
         self.updates: list[tuple] = []
+        self.sorts: list[tuple] = []
 
     def get_values(self, spreadsheet_id, rng):
         ss, tab, a1 = _split(spreadsheet_id, rng)
@@ -87,6 +91,38 @@ class FakeSheets:
         ss, tab, _ = _split(spreadsheet_id, rng)
         self.appends.append((ss, tab, list(values)))
         self.tabs.setdefault((ss, tab), []).append(list(values))
+
+    def sort_range(
+        self,
+        spreadsheet_id,
+        sheet_name,
+        end_row_index,
+        end_column_index,
+        start_row_index=1,
+        column_index=0,
+        ascending=True,
+        key_path=None,
+    ):
+        """Stand-in for sheets.sort_range: records the grid sort, sorts the block in place."""
+        self.sorts.append(
+            (
+                spreadsheet_id,
+                sheet_name,
+                start_row_index,
+                end_row_index,
+                end_column_index,
+                column_index,
+                ascending,
+            )
+        )
+        rows = self.tabs.setdefault((spreadsheet_id, sheet_name), [])
+        block = rows[start_row_index:end_row_index]
+        block.sort(
+            key=lambda row: str(row[column_index] if len(row) > column_index else "").casefold(),
+            reverse=not ascending,
+        )
+        rows[start_row_index:end_row_index] = block
+        return {}
 
     def batch_update(self, spreadsheet_id, data, key_path=None):
         self.updates.append((spreadsheet_id, data))
@@ -163,6 +199,7 @@ def _install_fake(monkeypatch):
     monkeypatch.setattr(ar.sheets, "get_values", fs.get_values)
     monkeypatch.setattr(ar.sheets, "append_row_raw", fs.append_row_raw)
     monkeypatch.setattr(ar.sheets, "batch_update", fs.batch_update)
+    monkeypatch.setattr(ar.sheets, "sort_range", fs.sort_range)
     monkeypatch.setattr(ar, "validation_rules", lambda: LIVE_RULES)
     FAKE.s = fs
     return fs
@@ -214,12 +251,40 @@ class _Service:
         return _Spreadsheets(self.calls, self.resp)
 
 
+class _Done:
+    def __init__(self, resp):
+        self.resp = resp
+
+    def execute(self):
+        return self.resp
+
+
+class _GridService:
+    """Grid API of the Sheets service: metadata get + batchUpdate, nothing else."""
+
+    def __init__(self, calls, meta):
+        self.calls = calls
+        self.meta = meta
+
+    def spreadsheets(self):
+        return self
+
+    def get(self, **kwargs):
+        self.calls.append(("get", kwargs))
+        return _Done(self.meta)
+
+    def batchUpdate(self, **kwargs):
+        self.calls.append(("batchUpdate", kwargs))
+        return _Done({})
+
+
 def _with_tabs(monkeypatch, **kwargs):
     """Re-install the fake with different tabs (chat logs, currencies, ...)."""
     fs = FakeSheets(_tabs(**kwargs))
     monkeypatch.setattr(ar.sheets, "get_values", fs.get_values)
     monkeypatch.setattr(ar.sheets, "append_row_raw", fs.append_row_raw)
     monkeypatch.setattr(ar.sheets, "batch_update", fs.batch_update)
+    monkeypatch.setattr(ar.sheets, "sort_range", fs.sort_range)
     FAKE.s = fs
     return fs
 
@@ -882,48 +947,6 @@ def test_fill_empty_currency_cells_tolerates_a_row_the_read_did_not_return(monke
     assert fs.appends == []
 
 
-def test_sort_currencies_rewrites_an_out_of_order_block(monkeypatch):
-    currencies = [
-        ["Currency", "Price in USD", "State"],
-        ["Zzz Asset", "1", "Active"],
-        ["Alpha Asset", "2", "Active"],
-    ]
-    fs = _with_tabs(monkeypatch, currencies=currencies)
-    assert ar.sort_currencies() == 2
-    assert fs.tabs[(MAIN, ar.CURRENCIES_TAB)][1][0] == "Alpha Asset"
-    assert fs.tabs[(MAIN, ar.CURRENCIES_TAB)][2][0] == "Zzz Asset"
-    assert fs.updates[-1][1][0]["range"].startswith(f"{ar._q(ar.CURRENCIES_TAB)}!A2:")
-
-
-def test_sort_currencies_is_a_no_op_when_already_sorted(monkeypatch):
-    currencies = [
-        ["Currency", "Price in USD", "State"],
-        ["Alpha Asset", "2", "Active"],
-        ["Zzz Asset", "1", "Active"],
-    ]
-    fs = _with_tabs(monkeypatch, currencies=currencies)
-    assert ar.sort_currencies() == 0
-    assert fs.updates == []
-
-
-def test_sort_currencies_needs_two_data_rows(monkeypatch):
-    currencies = [["Currency", "Price"], ["Only Asset", "1"]]
-    fs = _with_tabs(monkeypatch, currencies=currencies)
-    assert ar.sort_currencies() == 0
-    assert fs.updates == []
-
-
-def test_sort_currencies_sorts_case_insensitively(monkeypatch):
-    currencies = [
-        ["Currency", "Price"],
-        ["beta", "1"],
-        ["Alpha", "2"],
-    ]
-    fs = _with_tabs(monkeypatch, currencies=currencies)
-    assert ar.sort_currencies() == 2
-    assert [r[0] for r in fs.tabs[(MAIN, ar.CURRENCIES_TAB)][1:]] == ["Alpha", "beta"]
-
-
 def test_build_plan_asks_for_a_sort_when_it_appends_a_rate_row(monkeypatch):
     monkeypatch.setattr(ar, "find_paired_contribution_unit_cost", lambda *a: None)
     event = ar.parse(RECEIPT_ROW_TEXT)  # "Fresh Asset" is not on the Currencies tab
@@ -976,3 +999,104 @@ def test_handle_applies_the_fill_through_on_an_existing_currency():
     tab = FAKE.s.tabs[(MAIN, ar.CURRENCIES_TAB)]
     assert tab[row - 1][3] == "https://img.example/x.jpg"
     assert tab[row - 1][4] == "https://agroverse.shop/x"
+
+
+# --------------------------------------------------------------------------- B5
+# The Currencies re-sort must move CELLS (grid sortRange), never rewrite VALUES:
+# the 53 =formulas in col B would be frozen into numbers by a values round-trip.
+
+
+def test_sheets_sort_range_sends_a_grid_sort_request(monkeypatch):
+    calls: list[tuple] = []
+    meta = {"sheets": [{"properties": {"sheetId": 42, "title": "Currencies"}}]}
+    monkeypatch.setattr(ar.sheets, "sheets_service", lambda *a, **k: _GridService(calls, meta))
+    REAL_SORT_RANGE(MAIN, ar.CURRENCIES_TAB, end_row_index=9, end_column_index=7)
+
+    (kind_get, get_kwargs), (kind_sort, sort_kwargs) = calls
+    assert kind_get == "get"
+    assert get_kwargs["spreadsheetId"] == MAIN
+    assert "sheets(properties(sheetId,title))" in get_kwargs["fields"]
+    assert kind_sort == "batchUpdate"
+    assert sort_kwargs["spreadsheetId"] == MAIN
+    request = sort_kwargs["body"]["requests"][0]["sortRange"]
+    assert request["range"] == {
+        "sheetId": 42,
+        "startRowIndex": 1,
+        "endRowIndex": 9,
+        "startColumnIndex": 0,
+        "endColumnIndex": 7,
+    }
+    assert request["sortSpecs"] == [{"dimensionIndex": 0, "sortOrder": "ASCENDING"}]
+    # a grid sort carries NO values payload
+    assert "data" not in sort_kwargs["body"]
+
+
+def test_sheets_sort_range_descending_and_custom_key_column(monkeypatch):
+    calls: list[tuple] = []
+    meta = {"sheets": [{"properties": {"sheetId": 7, "title": "Currencies"}}]}
+    monkeypatch.setattr(ar.sheets, "sheets_service", lambda *a, **k: _GridService(calls, meta))
+    REAL_SORT_RANGE(
+        MAIN,
+        ar.CURRENCIES_TAB,
+        end_row_index=4,
+        end_column_index=3,
+        start_row_index=2,
+        column_index=2,
+        ascending=False,
+    )
+    request = calls[1][1]["body"]["requests"][0]["sortRange"]
+    assert request["range"]["startRowIndex"] == 2
+    assert request["sortSpecs"] == [{"dimensionIndex": 2, "sortOrder": "DESCENDING"}]
+
+
+def test_sheets_sort_range_refuses_an_unknown_sheet_name(monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        ar.sheets, "sheets_service", lambda *a, **k: _GridService(calls, {"sheets": []})
+    )
+    with pytest.raises(KeyError):
+        REAL_SORT_RANGE(MAIN, "No Such Tab", end_row_index=3, end_column_index=2)
+    assert [c[0] for c in calls] == ["get"]
+
+
+def test_sort_currencies_uses_the_grid_sort_and_never_rewrites_values(monkeypatch):
+    fs = _with_tabs(
+        monkeypatch,
+        currencies=[
+            ["Currency", "Price in USD", "State"],
+            ["Beta", "=B2*2", "Active"],
+            ["apple", "5", "Active"],
+        ],
+    )
+    assert ar.sort_currencies() == 2
+    assert fs.sorts == [(MAIN, ar.CURRENCIES_TAB, 1, 3, 3, 0, True)]
+    # THE regression guard: the sort path writes no values at all
+    assert fs.updates == []
+    assert [row[0] for row in fs.tabs[(MAIN, ar.CURRENCIES_TAB)][1:]] == ["apple", "Beta"]
+
+
+def test_sort_currencies_is_a_no_op_when_already_ordered(monkeypatch):
+    fs = _with_tabs(
+        monkeypatch,
+        currencies=[
+            ["Currency", "Price in USD", "State"],
+            ["apple", "5", "Active"],
+            ["Beta", "1", "Active"],
+        ],
+    )
+    assert ar.sort_currencies() == 0
+    assert fs.sorts == []
+    assert fs.updates == []
+
+
+def test_sort_currencies_trims_trailing_blanks_and_ignores_a_lone_row(monkeypatch):
+    fs = _with_tabs(
+        monkeypatch,
+        currencies=[
+            ["Currency", "Price in USD", "State"],
+            ["Cacao Beans", "5", "Active"],
+            ["", "", ""],
+        ],
+    )
+    assert ar.sort_currencies() == 0
+    assert fs.sorts == []

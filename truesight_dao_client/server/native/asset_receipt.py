@@ -30,9 +30,9 @@ refuses the whole event with a 'REFUSED: ...' audit row and no ledger leg.
 The last two GAS extras are ported here too: ``fillEmptyCurrencyCells_`` (fill an
 existing Currencies row's EMPTY col D / col E from the receipt's Product Image /
 Landing Page labels, never clobbering) and ``sortCurrencies_`` (re-sort the tab by
-col A after a new rate row). One deliberate difference: the sort rewrites the sorted
-VALUES block, because this client has no Sheets sort primitive -- the net effect of
-``getRange(2,1,lastRow-1,lastCol).sort(1)`` on a values-only tab.
+col A after a new rate row). The sort goes through the Sheets grid
+``sortRange`` request, never a values rewrite -- the tab carries 53 ``=`` formulas in
+col B that a values round-trip would freeze into numbers.
 """
 
 from __future__ import annotations
@@ -359,32 +359,31 @@ def fill_empty_currency_cells(event: Event, row: int) -> dict[int, str]:
 def sort_currencies() -> int:
     """Code.gs ``sortCurrencies_`` (:303) -- re-sort the Currencies block by col A.
 
-    Returns the number of data rows rewritten (0 = nothing to do). Blank rows are not
-    part of the sorted block (GAS's getLastRow() excludes them too), so only the
-    populated rows are rewritten, in column-A order.
+    The sort goes through the Sheets grid ``sortRange`` request (``sheets.sort_range``),
+    NEVER a values round-trip: the live tab carries 53 ``=`` formulas in col B (Price in
+    USD), and writing rendered values back with USER_ENTERED would freeze every one of
+    them into a number. ``sortRange`` moves the cells themselves -- what GAS's
+    ``range.sort(1)`` does.
+
+    Returns the number of rows in the sorted block (0 = already ordered, nothing written).
+    Trailing blank rows are not part of the block (GAS's getLastRow() excludes them).
     """
-    data = [
-        row for row in _tab_rows(CURRENCIES_TAB)[1:] if any(_cell(row, i) for i in range(len(row)))
-    ]
-    if len(data) < 2:
+    block = list(_tab_rows(CURRENCIES_TAB)[1:])
+    while block and not any(_cell(block[-1], i) for i in range(len(block[-1]))):
+        block.pop()
+    if len(block) < 2:
         return 0
-    ordered = sorted(data, key=lambda row: (_cell(row, 0).casefold(), _cell(row, 0)))
-    if ordered == data:
+    ordered = sorted(block, key=lambda row: (_cell(row, 0).casefold(), _cell(row, 0)))
+    if ordered == block:
         return 0
-    width = max(_last_used_col(row) for row in data)
-    values = [list(row)[:width] for row in ordered]
-    for row in values:
-        row.extend([""] * (width - len(row)))
-    sheets.batch_update(
+    sheets.sort_range(
         MAIN_LEDGER_ID,
-        [
-            {
-                "range": f"{_q(CURRENCIES_TAB)}!A2:{_col_letter(width)}{1 + len(values)}",
-                "values": values,
-            }
-        ],
+        CURRENCIES_TAB,
+        start_row_index=1,
+        end_row_index=1 + len(block),
+        end_column_index=max(_last_used_col(row) for row in block),
     )
-    return len(values)
+    return len(block)
 
 
 def _fill_payload(row: int, cells: dict[int, str]) -> list[dict]:
