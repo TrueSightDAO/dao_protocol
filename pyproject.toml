@@ -25,6 +25,7 @@ Homepage = "https://github.com/TrueSightDAO/dao_protocol"
 truesight-dao-auth = "truesight_dao_client.auth:main"
 truesight-dao-ping-sophia = "truesight_dao_client.modules.ping_sophia:main"
 truesight-dao-protocol-server = "truesight_dao_client.server.main:main"
+truesight-dao-worker = "truesight_dao_client.server.jobs.worker:main"
 truesight-dao-batch-qr-generator = "truesight_dao_client.modules.batch_qr_generator:main"
 truesight-dao-batch-link-sunmint = "truesight_dao_client.modules.batch_link_sunmint:main"
 truesight-dao-define-currency = "truesight_dao_client.modules.define_currency:main"
@@ -73,6 +74,7 @@ dev = [
   "pytest>=7.4",
   "pytest-cov>=4.1",
   "ruff>=0.5",
+  "fakeredis>=2.20",  # KAN-293 queue tests (real RQ against an in-memory Redis)
 ]
 
 [tool.pytest.ini_options]

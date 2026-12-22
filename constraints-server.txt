@@ -33,3 +33,6 @@ pydantic-settings==2.14.1
 pydantic_core==2.46.4
 starlette==1.2.0
 uvicorn==0.48.0
+# KAN-293 job queue
+rq==2.12.0
+redis==8.1.0
