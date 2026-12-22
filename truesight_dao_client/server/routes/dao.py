@@ -740,7 +740,15 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
         id_kwargs: dict = {}
         if signature_verification == "success" and native_intake.flows_to_claim(text or ""):
             update_id, pre_message_id = telegram_raw_log.new_ids()
-            intake_meta = IntakeMeta(text=text or "", update_id=update_id, message_id=pre_message_id)
+            # KAN-304: the signature-VERIFIED signer's name rides on the intake so a flow's
+            # claim() can stamp its reporter column -- never a name typed into the message.
+            signer = _resolve_submitter(verification_result)
+            intake_meta = IntakeMeta(
+                text=text or "",
+                update_id=update_id,
+                message_id=pre_message_id,
+                contributor_name=signer.name if signer is not None and signer.name else None,
+            )
             claimed = native_intake.claim(intake_meta)
             id_kwargs = {"update_id": update_id, "message_id": pre_message_id}
         try:
