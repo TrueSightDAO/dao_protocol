@@ -328,3 +328,62 @@ def column_data_validation(
                     if dv:
                         return dv
     return None
+
+
+def sheet_id(spreadsheet_id: str, sheet_name: str, key_path: str | None = None) -> int:
+    """Numeric `sheetId` (gid) of `sheet_name`, from the spreadsheet metadata."""
+    meta = (
+        sheets_service(key_path)
+        .spreadsheets()
+        .get(spreadsheetId=spreadsheet_id, fields="sheets(properties(sheetId,title))")
+        .execute()
+    )
+    for sheet in meta.get("sheets") or []:
+        props = sheet.get("properties") or {}
+        if str(props.get("title") or "") == sheet_name:
+            return int(props.get("sheetId", 0))
+    raise KeyError(f"no sheet named {sheet_name!r} in {spreadsheet_id}")
+
+
+def sort_range(
+    spreadsheet_id: str,
+    sheet_name: str,
+    end_row_index: int,
+    end_column_index: int,
+    start_row_index: int = 1,
+    column_index: int = 0,
+    ascending: bool = True,
+    key_path: str | None = None,
+) -> dict:
+    """Sort a block IN PLACE with the Sheets grid `sortRange` request.
+
+    `sortRange` moves the CELLS, so a `=...` formula inside the block keeps pointing
+    at its own neighbours -- which is exactly what Apps Script's `range.sort(1)` does.
+    A `values.batchUpdate` cannot do that: it reads back rendered values and writes
+    them with USER_ENTERED, freezing every formula it touches into a number (the
+    Currencies tab carries 53 of them in col B). Indexes are 0-based with the `end_*`
+    bound exclusive -- the Sheets grid convention, NOT A1.
+    """
+    request = {
+        "sortRange": {
+            "range": {
+                "sheetId": sheet_id(spreadsheet_id, sheet_name, key_path=key_path),
+                "startRowIndex": start_row_index,
+                "endRowIndex": end_row_index,
+                "startColumnIndex": 0,
+                "endColumnIndex": end_column_index,
+            },
+            "sortSpecs": [
+                {
+                    "dimensionIndex": column_index,
+                    "sortOrder": "ASCENDING" if ascending else "DESCENDING",
+                }
+            ],
+        }
+    }
+    return (
+        sheets_service(key_path)
+        .spreadsheets()
+        .batchUpdate(spreadsheetId=spreadsheet_id, body={"requests": [request]})
+        .execute()
+    )
