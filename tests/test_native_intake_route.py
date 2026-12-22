@@ -141,7 +141,11 @@ def test_the_claim_carries_the_signature_verified_reporter_only(monkeypatch):
     from truesight_dao_client.server.native.base import Submitter
 
     metas: list = []
-    for signer in (Submitter(name="Gary Teh", email="g@x", is_governor=True), None, Submitter("", "", False)):
+    for signer in (
+        Submitter(name="Gary Teh", email="g@x", is_governor=True),
+        None,
+        Submitter("", "", False),
+    ):
         order: list = []
         _arm(monkeypatch, order)
         monkeypatch.setattr(native_intake, "claim", lambda meta: metas.append(meta) or ())
@@ -150,3 +154,46 @@ def test_the_claim_carries_the_signature_verified_reporter_only(monkeypatch):
         monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
         assert client.post("/dao/submit_contribution", data={"text": SIGNED}).status_code == 200
     assert [m.contributor_name for m in metas] == ["Gary Teh", None, None]
+
+
+def test_a_claimed_flow_intake_marker_is_written_into_col_r(monkeypatch):
+    """KAN-288: the cron's col R dedupe marker is born WITH the intake row."""
+    order: list = []
+    _arm(monkeypatch, order, claimed=("plot_financing",))
+    got: dict = {}
+    monkeypatch.setattr(
+        telegram_raw_log, "add_record", lambda text, **k: got.update(k) or k["message_id"]
+    )
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+    r = client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert r.status_code == 200
+    assert got["api_response"] == "PROCESSED:PLOT_FINANCING_EVENT"
+
+
+def test_no_marker_kwarg_when_the_claimed_flow_declares_none(monkeypatch):
+    order: list = []
+    _arm(monkeypatch, order)
+    got: dict = {}
+    monkeypatch.setattr(
+        telegram_raw_log, "add_record", lambda text, **k: got.update(k) or k["message_id"]
+    )
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+    client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert "api_response" not in got
+
+
+def test_add_record_writes_api_response_into_col_r(monkeypatch):
+    rows: list = []
+    monkeypatch.setattr(base, "append_row", lambda sid, rng, row, **k: rows.append(row) or {})
+    telegram_raw_log.add_record("[X]", update_id="u", message_id="m", api_response="MARK")
+    telegram_raw_log.add_record("[X]", update_id="u2", message_id="m2")
+    assert rows[0][17] == "MARK" and rows[1][17] is None
+
+
+def test_intake_marker_resolves_from_the_registry():
+    assert native_intake.intake_marker(()) is None
+    assert native_intake.intake_marker(("qr_code_update", "nope")) is None
+    assert (
+        native_intake.intake_marker(("qr_code_update", "plot_financing"))
+        == "PROCESSED:PLOT_FINANCING_EVENT"
+    )

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 
-from .base import FlowSpec, IntakeMeta, flows_for_tags
+from .base import REGISTRY, FlowSpec, IntakeMeta, flows_for_tags
 from .runner import MODE_ON, report, resolve_mode
 
 logger = logging.getLogger("dao_protocol.native.intake")
@@ -53,6 +53,18 @@ def claim(meta: IntakeMeta) -> tuple[str, ...]:
             continue
         claimed.append(spec.name)
     return tuple(claimed)
+
+
+def intake_marker(names: tuple[str, ...]) -> str | None:
+    """KAN-288: the col R value the intake row must carry for the claims in ``names``.
+
+    None when no claimed flow declares one. Never raises.
+    """
+    for name in names:
+        spec = REGISTRY.get(name)
+        if spec is not None and spec.intake_marker:
+            return spec.intake_marker
+    return None
 
 
 def release(meta: IntakeMeta, names: tuple[str, ...]) -> None:
