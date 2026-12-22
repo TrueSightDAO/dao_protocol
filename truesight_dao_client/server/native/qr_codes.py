@@ -12,6 +12,9 @@ Read endpoints ported, in the SAME dispatch order as the Apps Script:
     ?list_with_members=true
     ?lookup=true&qr_code=<qr>
 
+Checked first, as ``doGet`` does: ``?action=getPendingPayoutRegistrations[&status=]`` and
+``?action=getTreeRecipientMap`` (R4, ``payout_registrations_read``).
+
 Two deliberate, fail-safe differences from GAS:
 
 * ``?list_sold_pending_tree=true`` is governor-gated, carries owner emails, and its payload
@@ -33,6 +36,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from ..sheets import base as sheets
+from . import payout_registrations_read
 
 MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 
@@ -55,6 +59,7 @@ LIST_SOLD_PENDING_TREE_PARAM = "list_sold_pending_tree"
 LIST_UNASSIGNED_STRIPE_SESSIONS_PARAM = "list_unassigned_stripe_sessions"
 FOR_QR_CODE_PARAM = "for_qr_code"
 LIST_CONTRIBUTOR_NAMES_PARAM = "list_contributor_names"
+ACTION_PARAM = "action"
 
 #: Statuses hidden from ``list`` / ``list_with_members`` (``list_all`` keeps them).
 EXCLUDED_STATUSES = (
@@ -326,6 +331,10 @@ def _run(fn, *args) -> dict:
 def handle_query(params: Mapping[str, Any] | None = None) -> dict:
     """Dispatch a GET query exactly as ``doGetWebLedger_`` does."""
     p = params or {}
+    # doGet() routes `?action=` before doGetWebLedger_ (KAN-306 R4).
+    action = str(p.get(ACTION_PARAM) or "").strip()
+    if action in payout_registrations_read.ACTIONS:
+        return payout_registrations_read.handle_action(action, p)
     if _is_truthy(p.get(LIST_CONTRIBUTOR_NAMES_PARAM)):
         return _run(list_contributor_names)
     if _is_truthy(p.get(LIST_UNASSIGNED_STRIPE_SESSIONS_PARAM)):
