@@ -75,6 +75,9 @@ incident at :79-87).
 
 from __future__ import annotations
 
+import time
+import json
+import urllib.request
 import logging
 import re
 from dataclasses import dataclass, field
@@ -197,6 +200,75 @@ class Event:
         return self.ledger_name.lower() == "offchain" or not self.ledger_url  # :413-416
 
 
+# ============================================================================
+# B3 -- canonical currency labels (``canonicalizeCurrency_``, :84-135)
+# ============================================================================
+CANONICAL_CURRENCIES_URL = (
+    "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currencies.json"
+)
+CANONICAL_CURRENCIES_CACHE_KEY = "canonical_currencies_v1"
+CANONICAL_CURRENCIES_TTL = 3600  # :109 -- GAS script cache, 1 hour
+_CANONICAL_CACHE: dict = {}
+
+
+class CanonicalCurrencyUnavailable(RuntimeError):
+    """The canonical list could not be fetched. RAISED, not swallowed."""
+
+
+def _fetch_canonical_currencies() -> list:
+    """GET currencies.json. Raises on any non-200 -- see :func:`canonicalize_currency`."""
+    req = urllib.request.Request(CANONICAL_CURRENCIES_URL, headers={"User-Agent": "dao_protocol"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        status = getattr(resp, "status", 200)
+        if status != 200:  # :99-105
+            raise RuntimeError(f"canonical currencies fetch returned HTTP {status}")
+        data = json.loads(resp.read().decode("utf-8"))
+    arr = data if isinstance(data, list) else data.get("currencies", [])  # :101
+    return [str(x).strip() for x in arr if str(x).strip()]  # :102
+
+
+def canonical_currencies(now=None) -> list:
+    """The canonical list, cached for an hour (:90-111)."""
+    t = time.time() if now is None else float(now)
+    hit = _CANONICAL_CACHE.get("list")
+    if hit is not None and (t - float(_CANONICAL_CACHE.get("at", 0.0))) < CANONICAL_CURRENCIES_TTL:
+        return hit
+    items = _fetch_canonical_currencies()
+    _CANONICAL_CACHE["list"] = items
+    _CANONICAL_CACHE["at"] = t
+    return items
+
+
+def canonicalize_currency(raw, now=None) -> str:
+    """``canonicalizeCurrency_`` (:121-135) -- case-insensitive exact match against the
+    canonical list. An unmatched value is returned raw-trimmed and NEVER upper-cased:
+    upper-casing mints a distinct label and splits the case-sensitive 'off chain asset
+    balance' rollup (the 2026-09-18 'BRAZILIAN REIS' incident, :84-87).
+
+    Deviation from GAS, per Envoy review B3: GAS logs a fetch failure and stores the raw
+    label. Here a fetch failure RAISES so the runner releases the event to Apps Script
+    instead of writing an un-canonicalised label onto a real ledger row.
+    """
+    trimmed = str("" if raw is None else raw).strip()
+    if not trimmed:  # :123 -- no fetch for a blank cell
+        return trimmed
+    try:
+        items = canonical_currencies(now)
+    except Exception as exc:
+        raise CanonicalCurrencyUnavailable(
+            f"canonical currency list unavailable, refusing to write {trimmed!r}: {exc}"
+        ) from exc
+    low = trimmed.lower()  # :126-129
+    for item in items:
+        if str(item).lower() == low:
+            return str(item)
+    logger.warning(  # :130
+        'Currency "%s" is not in the canonical list; storing raw value (no case change).',
+        trimmed,
+    )
+    return trimmed
+
+
 def parse(text: str) -> Event:
     """Same fields from the same regexes as ``parseCurrencyConversionMessage``."""
     m = normalize_message(text)
@@ -248,7 +320,7 @@ class Plan:
     generated_at: str = ""
 
 
-def build_plan(event: Event, text: str, now: str) -> Plan:
+def build_plan(event: Event, text: str, now: str, reporter: str = "") -> Plan:
     """Decide what this event becomes. Pure -- reads nothing, writes nothing."""
     plan = Plan(event=event, description=text, generated_at=now)
 
@@ -281,7 +353,9 @@ def build_plan(event: Event, text: str, now: str) -> Plan:
     if debit != debit or credit != credit:
         plan.refused = "Non-numeric amount"
 
-    warehouse = event.warehouse_manager or ""
+    # :387 / :612 -- warehouseManager || reporterName. Older submissions carry no
+    # Warehouse Manager; dropping them would lose the debit/credit holder entirely.
+    warehouse = (event.warehouse_manager or reporter or "").strip()
     # :475-477 / :496-498 -- managed 'Transactions' has 6 cols (Category="Assets"),
     # Main Ledger 'offchain transactions' has 5 (no Category).
     plan.legs = [
@@ -352,7 +426,7 @@ def _intake_row_values(event: Event, text: str, meta: IntakeMeta, status: str) -
         meta.message_id,
         text,
         str(meta.contributor_name or "").strip(),  # D the VERIFIED reporter (review B2)
-        event.warehouse_manager,
+        event.warehouse_manager or str(meta.contributor_name or "").strip(),  # :612
         event.ledger_name,
         event.ledger_url,
         event.source_currency,
@@ -394,6 +468,9 @@ def claim(meta: IntakeMeta) -> None:
     cannot parse is RAISED, which leaves the event to Apps Script.
     """
     event = parse(meta.text)
+    # :205/:211 -- GAS stores the CANONICAL label in the intake row.
+    event.source_currency = canonicalize_currency(event.source_currency)
+    event.target_currency = canonicalize_currency(event.target_currency)
     plan = build_plan(event, meta.text, _now_iso())
     if plan.refused:
         raise RuntimeError(
@@ -582,7 +659,15 @@ def _append_leg_verified(leg: Leg) -> int:
 def handle(ctx: NativeContext) -> Plan:
     """Compute the plan; in write mode append both legs and complete the intake row."""
     event = parse(ctx.text)
-    plan = build_plan(event, ctx.text, _now_iso())
+    # :205/:211 -- canonicalizeCurrency_ runs BEFORE any write.
+    event.source_currency = canonicalize_currency(event.source_currency)
+    event.target_currency = canonicalize_currency(event.target_currency)
+    plan = build_plan(
+        event,
+        ctx.text,
+        _now_iso(),
+        reporter=str(ctx.intake.contributor_name or "").strip() if ctx.intake else "",
+    )
     if plan.unsupported:
         raise RuntimeError(f"currency_conversion: {plan.unsupported}")
     # Never append a row the target column's STRICT data validation would reject, and

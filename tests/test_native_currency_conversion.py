@@ -199,6 +199,33 @@ def legs(fs: FakeSheets) -> list:
     return [values for (_, rng, values) in fs.appends if cc.OFFCHAIN_TAB in rng]
 
 
+# ------------------------------------------------------- canonical labels (review B3)
+
+CANON = ["USD", "BRL", "Brazilian Reis", "EUR", "SGD", "GBP"]
+
+# Captured at IMPORT time, i.e. BEFORE the autouse fixture below stubs the fetch out.
+# A test that exercises the real fetch (and patches urlopen itself) restores this first --
+# otherwise it would assert against the fixture's CANON stub and its own fake never runs.
+_REAL_FETCH = cc._fetch_canonical_currencies
+
+
+@pytest.fixture(autouse=True)
+def _canonical(monkeypatch):
+    """No test may reach the network for currencies.json -- pin the canonical list."""
+    cc._CANONICAL_CACHE.clear()
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", lambda: list(CANON))
+    yield
+    cc._CANONICAL_CACHE.clear()
+
+
+def _text(source: str, target: str, wm: str | None = "Gary Teh") -> str:
+    out = EVENT.replace("- Source Currency: USD", f"- Source Currency: {source}")
+    out = out.replace("- Target Currency: BRL", f"- Target Currency: {target}")
+    if wm is None:
+        out = out.replace("- Warehouse Manager: Gary Teh\n", "")
+    return out
+
+
 # ------------------------------------------------------------------ parse (:173-246)
 
 
@@ -782,3 +809,170 @@ def test_intake_row_lookup_scans_past_a_non_matching_row(fake):
     )
     assert cc._intake_row_for(UPDATE_ID, MESSAGE_ID) is None
     assert cc._intake_row_for("999", "888") == 2
+
+
+def test_canonicalize_matches_the_canonical_list_case_insensitively():
+    assert cc.canonicalize_currency("brazilian reis") == "Brazilian Reis"
+    assert cc.canonicalize_currency("BRAZILIAN REIS") == "Brazilian Reis"
+    assert cc.canonicalize_currency("  usd  ") == "USD"
+
+
+def test_canonicalize_returns_an_unknown_label_trimmed_and_never_uppercased(caplog):
+    """The 2026-09-18 incident: upper-casing mints a NEW, separate balance label."""
+    with caplog.at_level("WARNING"):
+        assert cc.canonicalize_currency("  Bitcoin Cash ") == "Bitcoin Cash"
+    assert "not in the canonical list" in caplog.text
+
+
+def test_canonicalize_does_not_fetch_for_a_blank_label(monkeypatch):
+    def boom():
+        raise AssertionError("blank label must not trigger a fetch (:123)")
+
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", boom)
+    assert cc.canonicalize_currency("") == ""
+    assert cc.canonicalize_currency(None) == ""
+    assert cc.canonicalize_currency("   ") == ""
+
+
+def test_the_canonical_list_is_cached_for_an_hour(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", lambda: calls.append(1) or list(CANON))
+    cc.canonical_currencies(now=1000.0)
+    cc.canonical_currencies(now=1000.0 + 3599.0)
+    assert len(calls) == 1
+    cc.canonical_currencies(now=1000.0 + 3601.0)
+    assert len(calls) == 2
+
+
+def test_a_failed_canonical_fetch_raises_instead_of_writing_the_raw_label(monkeypatch):
+    def boom():
+        raise OSError("raw.githubusercontent.com unreachable")
+
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", boom)
+    with pytest.raises(cc.CanonicalCurrencyUnavailable) as exc:
+        cc.canonicalize_currency("USD")
+    assert "refusing to write 'USD'" in str(exc.value)
+
+
+def test_handle_raises_on_a_failed_fetch_so_the_runner_releases_to_gas(fake, monkeypatch):
+    def boom():
+        raise OSError("network down")
+
+    cc.claim(meta())
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", boom)
+    # claim() canonicalises too, so it warmed the 1h cache and handle() would answer from
+    # it without ever calling boom. Clear it so the failure path is actually exercised.
+    cc._CANONICAL_CACHE.clear()
+    with pytest.raises(cc.CanonicalCurrencyUnavailable):
+        cc.handle(ctx())
+    assert legs(fake) == []
+    # release() returns None by contract; it is the ROW that matters -- the claim must be
+    # undone so the Apps Script cron picks the row up again.
+    cc.release(meta())  # the runner's leg: hand the row back to the GAS cron
+    assert cc._row_status(cc._intake_row_for("910001", "4242")) == cc.STATUS_NEW
+
+
+def test_handle_writes_the_canonical_label_not_the_typed_one(fake):
+    cc.claim(meta(_text("brazilian reis", "USD")))
+    cc.handle(ctx(_text("brazilian reis", "USD")))
+    wrote = legs(fake)
+    assert wrote[0][4] == "Brazilian Reis"
+    assert wrote[1][4] == "USD"
+
+
+def test_claim_canonicalizes_the_currency_it_stores_in_the_intake_row(fake):
+    cc.claim(meta(_text("brazilian reis", "USD")))
+    assert intake_row(fake)[7] == "Brazilian Reis"
+    assert intake_row(fake)[9] == "USD"
+
+
+# --------------------------------------------- warehouse manager fallback (review B4)
+
+
+def test_build_plan_falls_back_to_the_reporter_when_no_warehouse_manager():
+    plan = cc.build_plan(
+        cc.parse(_text("USD", "BRL", wm=None)), EVENT, "2026-12-22", reporter="Kirsten"
+    )
+    assert [leg.values[2] for leg in plan.legs] == ["Kirsten", "Kirsten"]
+
+
+def test_an_explicit_warehouse_manager_beats_the_reporter_fallback():
+    plan = cc.build_plan(cc.parse(EVENT), EVENT, "2026-12-22", reporter="Kirsten")
+    assert [leg.values[2] for leg in plan.legs] == ["Gary Teh", "Gary Teh"]
+
+
+def test_a_blank_warehouse_manager_and_no_reporter_still_writes_blank():
+    plan = cc.build_plan(cc.parse(_text("USD", "BRL", wm=None)), EVENT, "2026-12-22")
+    assert [leg.values[2] for leg in plan.legs] == ["", ""]
+
+
+def test_handle_writes_the_verified_reporter_into_both_legs(fake):
+    cc.claim(meta(_text("USD", "BRL", wm=None), name="Kirsten"))
+    cc.handle(ctx(_text("USD", "BRL", wm=None), name="Kirsten"))
+    assert [values[2] for values in legs(fake)] == ["Kirsten", "Kirsten"]
+
+
+def test_the_claim_row_warehouse_manager_also_falls_back_to_the_reporter(fake):
+    cc.claim(meta(_text("USD", "BRL", wm=None), name="Kirsten"))
+    assert intake_row(fake)[4] == "Kirsten"
+
+
+def test_fetch_canonical_currencies_parses_the_json_array(monkeypatch):
+    payload = cc.json.dumps(["USD", " USD ", "", "Brazilian Reis"]).encode()
+
+    class _Resp:
+        status = 200
+
+        def read(self):
+            return payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(cc.urllib.request, "urlopen", lambda *a, **k: _Resp())
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", _REAL_FETCH)
+    # GAS :102 pushes every non-blank trimmed value with NO dedupe (arr.forEach + push),
+    # so the duplicate survives the port -- canonicalizeCurrency_ returns the first match.
+    assert cc._fetch_canonical_currencies() == ["USD", "USD", "Brazilian Reis"]
+
+
+def test_fetch_canonical_currencies_accepts_a_wrapped_object(monkeypatch):
+    payload = cc.json.dumps({"currencies": ["USD", "BRL"]}).encode()
+
+    class _Resp:
+        status = 200
+
+        def read(self):
+            return payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(cc.urllib.request, "urlopen", lambda *a, **k: _Resp())
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", _REAL_FETCH)
+    assert cc._fetch_canonical_currencies() == ["USD", "BRL"]
+
+
+def test_fetch_canonical_currencies_raises_on_a_non_200(monkeypatch):
+    class _Resp:
+        status = 404
+
+        def read(self):
+            return b"[]"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(cc.urllib.request, "urlopen", lambda *a, **k: _Resp())
+    monkeypatch.setattr(cc, "_fetch_canonical_currencies", _REAL_FETCH)
+    with pytest.raises(RuntimeError, match="HTTP 404"):
+        cc._fetch_canonical_currencies()
