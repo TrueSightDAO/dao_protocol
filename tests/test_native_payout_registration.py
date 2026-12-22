@@ -29,6 +29,7 @@ from truesight_dao_client.server.native.payout_registration import (
     dedupe_key,
     is_registration,
     mask_key,
+    normalize_key,
     parse,
     parse_fields,
     rejection_reason,
@@ -236,3 +237,26 @@ def test_the_flow_is_registered_with_no_handler():
     assert REGISTRY["payout_registration"] is SPEC
     assert SPEC.handler is None
     assert SPEC.replaces_actions == ()
+
+
+# ------------------------------------------------------------ key normalising
+
+
+def test_normalize_key_folds_labels_the_way_gas_does():
+    assert normalize_key("Planting Identity (pk_hash)") == "planting_identity_pk_hash"
+    assert normalize_key("  PIX Key Type  ") == "pix_key_type"
+    assert normalize_key("PIX Key (masked)") == "pix_key_masked"
+    assert normalize_key("") == ""
+
+
+def test_an_unaliased_label_survives_under_its_normalised_name():
+    """Unknown fields are kept, not dropped -- GAS's parser is generic."""
+    assert parse_fields(TAG + "\n- Notes: hello")["notes"] == "hello"
+
+
+def test_the_intake_identity_is_empty_until_it_is_wired_from_intake_meta():
+    """update_id/message_id come from IntakeMeta, not the payload text."""
+    event = parse(_payload())
+    assert event.telegram_update_id == ""
+    assert event.telegram_message_id == ""
+    assert rejection_reason(event) == STATUS_REJECTED_NO_UPDATE_ID
