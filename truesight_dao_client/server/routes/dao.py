@@ -29,6 +29,7 @@ from ..config import get_settings
 from ..crypto import blind_index, verify
 from ..services import github_upload
 from ..sheets import contributors_digital_signatures as sigs
+from ..sheets import qr_codes as qr_codes_sheet
 from ..native import intake as native_intake
 from ..native import locks as native_locks
 from ..native.base import IntakeMeta
@@ -530,9 +531,20 @@ async def my_trees_hash(request: Request) -> JSONResponse:
             {"error": "a valid email is required"}, status_code=400, headers=_ACAO
         )
 
-    return JSONResponse(
-        {"token": token, "cache_path": f"trees/{token}.json"}, headers=_ACAO
-    )
+    # KAN-299: trees this address is GUARDIAN of. Looked up server-side from col AJ and
+    # returned only to the proven owner of the address; the guardian email itself is
+    # never published (KAN-251). A sheet failure degrades to an empty list plus a flag,
+    # so the owner's own trees still load.
+    guardian_qrs = qr_codes_sheet.qrs_for_guardian_email(requested_email)
+    body = {
+        "token": token,
+        "cache_path": f"trees/{token}.json",
+        "guardian_qrs": guardian_qrs or [],
+    }
+    if guardian_qrs is None:
+        logger.warning("my-trees-hash: guardian lookup unavailable")
+        body["guardian_lookup"] = "unavailable"
+    return JSONResponse(body, headers=_ACAO)
 
 
 @router.post("/dao/submit_contribution")
