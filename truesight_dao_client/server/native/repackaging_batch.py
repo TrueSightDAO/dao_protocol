@@ -36,11 +36,16 @@ The claim row carries the timestamp and the marker and nothing else -- no
 lock indistinguishable from a real currency definition downstream (see the 2026-09-18
 'BRAZILIAN REIS' incident).
 
-Scope of this change: :func:`parse`, the dedupe predicates, and :func:`claim` /
-:func:`release`. ``handler`` is still ``None``, which is legal in :class:`FlowSpec` and
-makes the runner report the flow as ``failed``, so it cannot look like a success while
-it has no write path. The flow stays off by default
-(``DAO_PROTOCOL_NATIVE_REPACKAGING_BATCH``); nothing here is armed.
+Scope of this change: :func:`parse`, the dedupe predicates, :func:`claim` /
+:func:`release`, and :func:`handle` -- the ``processBatchData_`` fan-out (N
+``Currency Creation`` rows keyed ``{request_id}#{idx}``, then N ``Currencies`` rows).
+
+The composition JSON publish (``putGitHubJsonAtPath_``) and the Currencies re-sort are
+NOT ported yet, so write mode refuses rather than appending rows whose composition URL
+would point at a file that does not exist: a half-written batch is the one state the
+Apps Script cannot recover from, because ``requestIdExists_`` then skips it on every
+later run. The flow stays off by default (``DAO_PROTOCOL_NATIVE_REPACKAGING_BATCH``);
+nothing here is armed.
 
 Parity notes (kept deliberately, not bugs):
 
@@ -69,7 +74,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, register
+from .base import FlowSpec, IntakeMeta, NativeContext, register
 
 logger = logging.getLogger("dao_protocol.native.repackaging_batch")
 
@@ -372,13 +377,417 @@ def release(meta: IntakeMeta) -> None:
 
 # --- registration ----------------------------------------------------------------
 
+# --- ledger append eligibility (Envoy review, KAN-302) ----------------------------
+# The rule is READ FROM THE SHEET, never hardcoded, so a governor tightening or loosening
+# a column is picked up with no code change. A target column's own Sheets data
+# validation decides what may be written:
+#   strict == True      Sheets REJECTS a value outside the list, so the batch is REFUSED
+#                       before anything is written (GAS's setValues leaves a half-written
+#                       row that retries on every run).
+#   strict unset/False  Sheets only WARNS and stores the value anyway, so refusing there
+#                       would DROP a batch the Apps Script would have booked: write it
+#                       and log a warning.
+STRICT_COLON = "column's data validation is STRICT"
+
+
+@dataclass(frozen=True)
+class ColumnRule:
+    """One column's allowlist validation: where the list lives, and whether it is strict."""
+
+    source_tab: str
+    source_range: str
+    strict: bool
+
+
+@dataclass(frozen=True)
+class Leg:
+    """One row about to be appended to one tab."""
+
+    spreadsheet_id: str
+    tab: str
+    values: list
+
+
+@dataclass
+class Plan:
+    """What handle() would write, and why it will not."""
+
+    request_id: str
+    legs: list = field(default_factory=list)
+    refused: str = ""
+    errors: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    outcome: str = ""
+
+
+def _col_letter(col_index: int) -> str:
+    """0-based column index -> A1 letters (0 -> A, 14 -> O)."""
+    letter = ""
+    n = col_index + 1
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letter = chr(ord("A") + rem) + letter
+    return letter
+
+
+def _split_source(source: str) -> tuple[str, str]:
+    """``=Entities!$A$2:$A$1745`` / ``='Contributors contact information'!$A$4:$A$1218``."""
+    tab, _, rng = source.lstrip("=").partition("!")
+    return tab.strip().strip("'"), rng.replace("$", "")
+
+
+def _column_data_validation(spreadsheet_id: str, tab: str, col: int) -> dict | None:
+    """The data-validation rule on one column of a tab, or None when it has none.
+
+    Data validation is stored PER CELL, so this reads the column with includeGridData
+    and returns the first block it finds (a governor applies the rule to the whole
+    column, so the blocks are uniform). ``sheets.column_data_validation`` is used when
+    the merged base provides it; the local implementation is the same read, so this
+    module does not depend on another branch's helper landing first.
+    """
+    shared = getattr(sheets, "column_data_validation", None)
+    if shared is not None:
+        return shared(spreadsheet_id, tab, col)
+    letter = _col_letter(col)
+    resp = (
+        sheets.sheets_service()
+        .spreadsheets()
+        .get(
+            spreadsheetId=spreadsheet_id,
+            ranges=[f"{sheets.quoted_prefix(tab)}!{letter}:{letter}"],
+            includeGridData=True,
+            fields="sheets(data(rowData(values(dataValidation))))",
+        )
+        .execute()
+    )
+    for sheet in (resp or {}).get("sheets", []):
+        for data in sheet.get("data", []):
+            for row in data.get("rowData", []):
+                for cell in row.get("values", []):
+                    dv = cell.get("dataValidation")
+                    if dv:
+                        return dv
+    return None
+
+
+def _column_rule(spreadsheet_id: str, tab: str, col: int, cache: dict) -> ColumnRule | None:
+    """The allowlist rule on one target column, or None when the column has none."""
+    key = ("rule", spreadsheet_id, tab, col)
+    if key in cache:
+        return cache[key]
+    cache[key] = None
+    dv = _column_data_validation(spreadsheet_id, tab, col)
+    cond = (dv or {}).get("condition") or {}
+    if cond.get("type") != "ONE_OF_RANGE":
+        return None  # no rule, or a rule that is not an allowlist (numbers/dates/text)
+    source = ((cond.get("values") or [{}])[0] or {}).get("userEnteredValue") or ""
+    src_tab, src_range = _split_source(str(source))
+    if src_tab and src_range:
+        cache[key] = ColumnRule(src_tab, src_range, bool((dv or {}).get("strict")))
+    return cache[key]
+
+
+def _allowed(spreadsheet_id: str, rule: ColumnRule, cache: dict) -> set[str]:
+    """The values the rule's source range allows, read once per handle() call."""
+    key = ("list", spreadsheet_id, rule.source_tab, rule.source_range)
+    if key not in cache:
+        rows = sheets.get_values(spreadsheet_id, f"{_q(rule.source_tab)}!{rule.source_range}")
+        cache[key] = {str(row[0]).strip() for row in (rows or []) if row and str(row[0]).strip()}
+    return cache[key]
+
+
+def check_leg(leg: Leg, cache: dict | None = None) -> tuple[str, list[str]]:
+    """``(refusal, warnings)`` for one leg against its target columns' LIVE rules."""
+    cache = {} if cache is None else cache
+    warnings: list[str] = []
+    for col, raw in enumerate(leg.values):
+        value = str(raw if raw is not None else "").strip()
+        if not value:
+            continue  # a blank cell is not validated
+        rule = _column_rule(leg.spreadsheet_id, leg.tab, col, cache)
+        if rule is None or value in _allowed(leg.spreadsheet_id, rule, cache):
+            continue
+        detail = (
+            f"{leg.tab} col {_col_letter(col)}: {value[:80]!r} is not in "
+            f"{rule.source_tab}!{rule.source_range} on that spreadsheet"
+        )
+        if rule.strict:
+            return (
+                f"{detail} -- that {STRICT_COLON}, so the write would be rejected (the Apps "
+                f"Script leaves a half-written row and retries every run); the whole batch "
+                f"is refused before anything is written"
+            ), warnings
+        warnings.append(
+            f"{detail} -- that column's validation is NOT strict, so Sheets stores the "
+            f"value with a warning; writing it anyway"
+        )
+    return "", warnings
+
+
+def check_legs(plan: Plan, cache: dict | None = None) -> None:
+    """Refuse the plan on a STRICT mismatch; log a warning on a non-strict one."""
+    cache = {} if cache is None else cache
+    for leg in plan.legs:
+        refusal, warnings = check_leg(leg, cache)
+        for text in warnings:
+            logger.warning("repackaging_batch: %s", text)
+            plan.warnings.append(text)
+        if refusal:
+            plan.refused = refusal
+            return
+
+
+# --- the batch fan-out (port of processBatchData_) --------------------------------
+
+GH_OWNER = "TrueSightDAO"
+GH_REPO = "agroverse-inventory"
+GH_BRANCH = "main"
+CONVERSION_PROOF_NOTE = "body_stored_in_github_currency_compositions_json_only"
+
+
+def _d(value) -> dict:
+    """``value if it is a dict else {}`` (JS ``x && typeof x === 'object' ? x : {}``)."""
+    return value if isinstance(value, dict) else {}
+
+
+def _l(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _fixed(value, digits: int) -> str:
+    """JS ``Number(v).toFixed(d)``, or ``'?'`` when the field is absent."""
+    return "?" if value is None else f"{float(value):.{digits}f}"
+
+
+def sanitize_payload_for_sheets(data: dict) -> dict:
+    """Port of ``sanitizePayloadForSheets_``: drop an attachment body from the row.
+
+    A ``conversion_proof.data_base64`` blob would blow the cell limit, so GAS replaces
+    the whole block with a note pointing at the composition JSON that stores it.
+    """
+    clone = json.loads(json.dumps(data))
+    proof = _d(clone.get("conversion_proof"))
+    if proof.get("data_base64"):
+        clone["conversion_proof"] = {
+            "filename": proof.get("filename"),
+            "mime_type": proof.get("mime_type"),
+            "note": CONVERSION_PROOF_NOTE,
+        }
+    return clone
+
+
+def holder_cell(data: dict) -> str:
+    """Port of GAS's ``holderCell``: label, else key, else the composition's holder."""
+    holder = _d(_d(data.get("composition")).get("holder"))
+    value = (
+        data.get("holder_label")
+        or data.get("holder_key")
+        or holder.get("label")
+        or holder.get("key")
+        or ""
+    )
+    return str(value).strip()
+
+
+def build_per_output_log_payload(sanitized: dict, output: dict, index: int) -> dict:
+    """Port of ``buildPerOutputLogPayload_`` -- what lands in Currency Creation col F."""
+    return {
+        "request_id": sanitized.get("request_id"),
+        "output_index": index,
+        "output": output,
+        "holder": {"key": sanitized.get("holder_key"), "label": sanitized.get("holder_label")},
+        "totals": sanitized.get("totals") or None,
+    }
+
+
+def build_raw_request_text(data: dict, request_id: str, iso: str) -> str:
+    """Port of ``buildRawRequestTextFromData_`` -- what lands in Currencies col N."""
+    comp = _d(data.get("composition"))
+    holder = (
+        _d(comp.get("holder")).get("label")
+        or _d(comp.get("holder")).get("key")
+        or data.get("holder_label")
+        or data.get("holder_key")
+        or "(unset)"
+    )
+    inputs = _l(data.get("inputs")) or _l(comp.get("inputs"))
+    outputs = _l(data.get("outputs")) or _l(comp.get("outputs"))
+    totals = _d(data.get("totals")) or _d(comp.get("totals"))
+
+    lines = [f"[{request_id}] {iso}", f"Holder: {holder}", "", "Inputs:"]
+    for row in inputs:
+        r = _d(row)
+        tag = " [custom]" if r.get("line_kind") == "custom" else ""
+        qty = "?" if r.get("quantity") is None else r.get("quantity")
+        lines.append(
+            f"- {r.get('currency') or '?'}{tag} ({qty} \u00d7 ${_fixed(r.get('unit_cost_usd'), 4)}"
+            f" = ${_fixed(r.get('extended_cost_usd'), 4)})"
+        )
+    if totals.get("inputs_subtotal_usd") is not None:
+        lines.append(f"Inputs total: ${_fixed(totals.get('inputs_subtotal_usd'), 4)}")
+    lines += ["", "Outputs:"]
+    for row in outputs:
+        o = _d(row)
+        display = _d(o.get("weight_display"))
+        if display.get("amount") is not None:
+            weight = f"{display.get('amount')} {display.get('unit')}"
+        elif o.get("weight_per_unit_grams") is not None:
+            weight = f"{o.get('weight_per_unit_grams')} g"
+        else:
+            weight = "?"
+        units = "?" if o.get("units") is None else o.get("units")
+        lines.append(
+            f"- {o.get('suggested_currency') or '?'} ({units} \u00d7 {weight} \u2192"
+            f" ${_fixed(o.get('unit_cost_usd'), 4)}/unit,"
+            f" line ${_fixed(o.get('line_total_usd'), 4)})"
+        )
+    grams = totals.get("total_output_weight_grams")
+    if grams is not None:
+        grams = float(grams)
+        lines.append(
+            "Total finished weight: "
+            + (f"{grams / 1000:.2f} kg" if grams >= 1000 else f"{grams:.1f} g")
+        )
+    if totals.get("cost_per_gram_usd") is not None:
+        lines.append(f"Cost per gram: ${_fixed(totals.get('cost_per_gram_usd'), 6)}")
+    return "\n".join(lines)
+
+
+def composition_file_path(request_id: str | None) -> str:
+    """Port of ``compositionFilePath_``: ``currency-compositions/{safe}.json``.
+
+    GAS falls back to a random uuid for an unusable id; a fresh uuid would name a file
+    nobody can ever find again, so the fallback here is a fixed token instead.
+    """
+    safe = re.sub(r"[^a-zA-Z0-9._-]", "_", str(request_id or ""))
+    return f"{COMPOSITIONS_DIR}/{safe or 'unrequested'}.json"
+
+
+def raw_github_file_url(repo_relative_path: str | None) -> str:
+    """Port of ``rawGithubFileUrl_``."""
+    path = str(repo_relative_path or "").lstrip("/")
+    return f"https://raw.githubusercontent.com/{GH_OWNER}/{GH_REPO}/{GH_BRANCH}/{path}"
+
+
+def _numeric(value):
+    """``value`` as a number when it is one, else None (JS ``!isNaN(Number(v))``)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def currencies_row_values(output: dict, raw_request_text: str, composition_url: str) -> list:
+    """One Currencies row (A..O), built the way ``appendCurrencyRowsAndSort_`` writes it.
+
+    GAS appends ``[suggested_currency]`` and then setValue()s the unit cost, the raw
+    request text and the composition URL into their configured columns; the row is
+    built flat here and appended once, which is the same end state.
+    """
+    row = [""] * (CURRENCIES_COL_COMPOSITION_URL + 1)
+    row[0] = output.get("suggested_currency")
+    unit_cost = _numeric(output.get("unit_cost_usd"))
+    if unit_cost is not None:
+        row[CURRENCIES_COL_UNIT_COST] = unit_cost  # a number, never a string
+    if raw_request_text:
+        row[CURRENCIES_COL_RAW_REQUEST] = raw_request_text
+    if composition_url:
+        row[CURRENCIES_COL_COMPOSITION_URL] = composition_url
+    return row
+
+
+def build_plan(event: BatchRequest, iso: str) -> Plan:
+    """Port of the ``processBatchData_`` prologue + the N-row fan-out it would write."""
+    data = dict(event.payload or {})
+    request_id = str(data.get("request_id") or event.request_id or "").strip()
+    plan = Plan(request_id=request_id)
+
+    outputs = _l(data.get("outputs"))
+    if not outputs:
+        plan.errors.append("outputs[] is required and must be non-empty")
+        return plan
+    for index, output in enumerate(outputs):
+        if not str(_d(output).get("suggested_currency") or "").strip():
+            plan.errors.append(f"outputs[{index}].suggested_currency is required")
+            return plan
+
+    sanitized = sanitize_payload_for_sheets(data)
+    raw_request_text = str(data.get("raw_request_text") or "").strip() or build_raw_request_text(
+        data, request_id, iso
+    )
+    holder = holder_cell(data)
+    composition_url = raw_github_file_url(composition_file_path(request_id))
+
+    for index, output in enumerate(outputs):
+        o = _d(output)
+        per_output_json = json.dumps(
+            build_per_output_log_payload(sanitized, o, index), separators=(",", ":")
+        )
+        plan.legs.append(
+            Leg(
+                OPS_SHEET_ID,
+                CURRENCY_CREATION_TAB,
+                [
+                    iso,
+                    f"{request_id}#{index}",
+                    o.get("suggested_currency"),
+                    o.get("unit_cost_usd"),
+                    holder,
+                    per_output_json,
+                ],
+            )
+        )
+    for output in outputs:
+        plan.legs.append(
+            Leg(
+                MAIN_LEDGER_ID,
+                CURRENCIES_TAB,
+                currencies_row_values(_d(output), raw_request_text, composition_url),
+            )
+        )
+    return plan
+
+
+def handle(ctx: NativeContext) -> Plan:
+    """Port of ``processBatchData_``: compute the fan-out, write it only when certain.
+
+    Nothing is written until every leg has passed the sheet's OWN strict validation, and
+    the batch is refused WHOLE rather than half-written -- a half-written batch is the
+    one thing the Apps Script cannot recover from, because ``requestIdExists_`` then
+    skips the batch on every later run.
+    """
+    event = parse(ctx.text)
+    if not event.is_batch_event:
+        raise RuntimeError("repackaging_batch: no [REPACKAGING BATCH EVENT] tag in the text")
+    if event.errors:
+        raise RuntimeError(f"repackaging_batch: unusable row -- {'; '.join(event.errors)}")
+
+    plan = build_plan(event, _now_iso())
+    if plan.errors:
+        raise RuntimeError(f"repackaging_batch: {'; '.join(plan.errors)}")
+    check_legs(plan)
+    if ctx.dry_run:
+        plan.outcome = "DRY_RUN"
+        return plan
+    if plan.refused:
+        raise RuntimeError(f"repackaging_batch: refusing to write -- {plan.refused}")
+    raise RuntimeError(
+        "repackaging_batch: the Currency Creation and Currencies rows are ported, but the "
+        "composition JSON publish (putGitHubJsonAtPath_) and the Currencies re-sort are "
+        "not (KAN-302 follow-up) -- refusing to append rows whose composition URL would "
+        "point at a file that does not exist, which would strand the batch"
+    )
+
 
 SPEC = register(
     FlowSpec(
         name=FLOW,
         event_tags=(EVENT_TAG,),
         spreadsheet_id=MAIN_LEDGER_ID,
-        handler=None,  # KAN-302 PR 2 -- no write path yet, so this cannot look like success
+        handler=handle,  # KAN-302 PR 3 -- the fan-out; write mode still refuses
+        # until the composition publish lands, so it cannot strand a batch
         seen=seen,
         dedupe_key=dedupe_key,
         claim=claim,
