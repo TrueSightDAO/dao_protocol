@@ -260,3 +260,48 @@ def test_the_intake_identity_is_empty_until_it_is_wired_from_intake_meta():
     assert event.telegram_update_id == ""
     assert event.telegram_message_id == ""
     assert rejection_reason(event) == STATUS_REJECTED_NO_UPDATE_ID
+
+
+# ------------------------------------------------------------- blank / empty
+
+
+def test_blank_lines_inside_the_payload_are_skipped():
+    """Editors add blank lines; parse_fields must not treat one as a continuation."""
+    text = "\n".join(
+        [
+            TAG,
+            "",
+            "- Planting Identity (pk_hash): pk-abc123def",
+            "",
+            "- PIX Key Type: CPF",
+            "",
+        ]
+    )
+    fields = parse_fields(text)
+    assert fields == {"pk_hash": "pk-abc123def", "pix_key_type": "CPF"}
+
+
+def test_none_text_is_treated_as_empty_everywhere():
+    """No caller may crash on a None payload: both readers take `text or \"\"`."""
+    assert parse_fields(None) == {}
+    assert is_registration(None) is False
+    event = parse(None)
+    assert event.pk_hash == ""
+    assert event.pix_key == ""
+    assert event.pix_key_masked == ""
+    assert rejection_reason(event) == STATUS_REJECTED_NO_UPDATE_ID
+
+
+def test_a_bare_dash_line_continues_the_previous_field_not_a_new_one():
+    """A `-` line with no `Label: value` shape is prose, so it folds back."""
+    text = "\n".join(
+        [
+            TAG,
+            "- Submission Source: payout_registration.html",
+            "- pending governor assignment",
+        ]
+    )
+    assert (
+        parse_fields(text)["submission_source"]
+        == "payout_registration.html - pending governor assignment"
+    )
