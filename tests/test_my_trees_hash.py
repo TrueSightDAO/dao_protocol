@@ -15,6 +15,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
@@ -84,6 +85,12 @@ def _signer(monkeypatch, email: str = GOLDEN_EMAIL, status: str = "ACTIVE") -> N
         "find_by_public_key",
         lambda pk: {"status": status, "email": email} if pk else None,
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_guardian_sheet(monkeypatch):
+    """Never touch the live QR sheet; tests that care override this stub."""
+    monkeypatch.setattr(dao_module.qr_codes_sheet, "qrs_for_guardian_email", lambda e: [])
 
 
 def _ok_env(monkeypatch) -> None:
@@ -277,3 +284,61 @@ def test_lookup_failure_fails_closed(monkeypatch):
     r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL)})
     assert r.status_code == 503
     assert "token" not in r.json()
+
+
+# ---------------------------------------------------------------- KAN-299 guardian trees
+
+
+def test_guardian_qrs_returned_for_the_verified_address(monkeypatch):
+    _ok_env(monkeypatch)
+    seen = []
+
+    def fake(email):
+        seen.append(email)
+        return ["2024_20261027_10"]
+
+    monkeypatch.setattr(dao_module.qr_codes_sheet, "qrs_for_guardian_email", fake)
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL)})
+    assert r.status_code == 200, r.text
+    assert r.json()["guardian_qrs"] == ["2024_20261027_10"]
+    assert "guardian_lookup" not in r.json()
+    # Looked up with the address from the SIGNED payload, lower-cased.
+    assert seen == [GOLDEN_EMAIL]
+
+
+def test_guardian_qrs_empty_list_by_default(monkeypatch):
+    _ok_env(monkeypatch)
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL)})
+    assert r.json()["guardian_qrs"] == []
+
+
+def test_guardian_lookup_failure_still_returns_token(monkeypatch):
+    _ok_env(monkeypatch)
+    monkeypatch.setattr(dao_module.qr_codes_sheet, "qrs_for_guardian_email", lambda e: None)
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL)})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["token"] == GOLDEN_TOKEN
+    assert body["guardian_qrs"] == []
+    assert body["guardian_lookup"] == "unavailable"
+
+
+def test_guardian_lookup_not_called_when_signer_does_not_own_address(monkeypatch):
+    _use_pepper(monkeypatch, GOLDEN_PEPPER)
+    _signer(monkeypatch, email="someone-else@example.com")
+    called = []
+    monkeypatch.setattr(
+        dao_module.qr_codes_sheet, "qrs_for_guardian_email", lambda e: called.append(e) or []
+    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL)})
+    assert r.status_code == 403
+    assert called == []
+
+
+def test_response_never_contains_the_guardian_email(monkeypatch):
+    _ok_env(monkeypatch)
+    monkeypatch.setattr(
+        dao_module.qr_codes_sheet, "qrs_for_guardian_email", lambda e: ["QR_A"]
+    )
+    r = client.post("/dao/my-trees-hash", json={"text": _signed_text(GOLDEN_EMAIL)})
+    assert GOLDEN_EMAIL not in r.text

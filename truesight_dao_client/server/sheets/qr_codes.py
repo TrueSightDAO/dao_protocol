@@ -211,3 +211,43 @@ def query(
             break
 
     return results
+
+
+def qrs_for_guardian_email(email: str) -> list[str] | None:
+    """QR codes whose ``Tree Guardian Email`` (AJ) equals ``email`` (KAN-299).
+
+    Exact match after trim + lower-case, with NO Gmail dot/plus stripping -- the same
+    comparison the My Trees ownership check uses. Substring matching (as in ``query``)
+    would be wrong here: it would hand ``ann@x.com`` the trees of ``joann@x.com``.
+
+    The guardian email never leaves this server (KAN-251): callers receive only QR
+    code ids, and only for an address the caller has already proven they own.
+
+    Returns ``None`` when the sheet cannot be read or the guardian column cannot be
+    resolved, so the caller can degrade instead of reporting "no trees".
+    """
+    needle = (email or "").strip().lower()
+    if not needle:
+        return []
+    try:
+        rows = base.get_values(
+            SPREADSHEET_ID,
+            f"{base.quoted_prefix(SHEET)}!{READ_RANGE}",
+            key_path=_key(),
+        )
+    except Exception:  # noqa: BLE001 - boundary: caller degrades gracefully
+        return None
+    if not rows:
+        return None
+    try:
+        cols = resolve_columns(rows[0])
+    except ValueError:
+        return None
+    if "guardian_email" not in cols:
+        return None
+    found: list[str] = []
+    for row in rows[1:]:
+        qr = base.cell(row, cols["qr_code"]) if row else ""
+        if qr and base.cell(row, cols["guardian_email"]).strip().lower() == needle:
+            found.append(qr)
+    return found
