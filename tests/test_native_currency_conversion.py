@@ -66,11 +66,32 @@ def _ci(letters: str) -> int:
     return n
 
 
+def _dv(source: str, strict: bool = False) -> dict:
+    """A ONE_OF_RANGE dataValidation block, as the Sheets API returns it.
+
+    ``strict`` is the whole point of Envoy review B1: strict means Sheets REJECTS a value
+    outside the list, absent/unset means it only WARNS and stores it anyway.
+    """
+    dv: dict = {"condition": {"type": "ONE_OF_RANGE", "values": [{"userEnteredValue": source}]}}
+    if strict:
+        dv["strict"] = True
+    return dv
+
+
+# What the two ledgers really carry (measured 2026-12-21): the shipment ledgers' C/E/F are
+# STRICT, the Main Ledger's offchain C/E are not.
+MAIN_VALIDATION = {
+    (MAIN, cc.OFFCHAIN_TAB, 2): _dv("='Contributors contact information'!$A$4:$A$1218"),
+    (MAIN, cc.OFFCHAIN_TAB, 4): _dv("=Currencies!$A$2:$A$1006"),
+}
+
+
 class FakeSheets:
     """Sheets v4 stand-in: whitelisted tabs, STRING cells (what the API really returns)."""
 
-    def __init__(self, tabs: dict):
+    def __init__(self, tabs: dict, validations: dict | None = None):
         self.tabs = tabs
+        self.validations = dict(MAIN_VALIDATION if validations is None else validations)
         self.appends: list[tuple] = []
         self.raws: list[tuple] = []
         self.updates: list[tuple] = []
@@ -120,6 +141,10 @@ class FakeSheets:
                         row.append("")
                     row[c - 1] = v
 
+    def column_data_validation(self, spreadsheet_id: str, tab: str, col_index: int, **kw):
+        """The rule the live API would return for that column (None = no rule)."""
+        return self.validations.get((spreadsheet_id, tab, col_index))
+
     def update_cell_raw(self, spreadsheet_id: str, a1_range: str, value, key_path=None):
         self.raws.append((spreadsheet_id, a1_range, value))
         self.batch_update(spreadsheet_id, [{"range": a1_range, "values": [[value]]}])
@@ -152,15 +177,18 @@ def fake(monkeypatch):
     monkeypatch.setattr(cc.sheets, "append_row_raw", fs.append_row_raw)
     monkeypatch.setattr(cc.sheets, "batch_update", fs.batch_update)
     monkeypatch.setattr(cc.sheets, "update_cell_raw", fs.update_cell_raw)
+    monkeypatch.setattr(cc.sheets, "column_data_validation", fs.column_data_validation)
     return fs
 
 
-def meta(text: str = EVENT) -> IntakeMeta:
-    return IntakeMeta(text=text, update_id=UPDATE_ID, message_id=MESSAGE_ID)
+def meta(text: str = EVENT, name: str | None = None) -> IntakeMeta:
+    return IntakeMeta(text=text, update_id=UPDATE_ID, message_id=MESSAGE_ID, contributor_name=name)
 
 
-def ctx(text: str = EVENT, dry_run: bool = False) -> NativeContext:
-    return NativeContext(text=text, flow=cc.FLOW, mode="on", dry_run=dry_run, intake=meta(text))
+def ctx(text: str = EVENT, dry_run: bool = False, name: str | None = None) -> NativeContext:
+    return NativeContext(
+        text=text, flow=cc.FLOW, mode="on", dry_run=dry_run, intake=meta(text, name)
+    )
 
 
 def intake_row(fs: FakeSheets) -> list:
@@ -484,64 +512,137 @@ def test_compare_leg_reports_a_real_divergence():
     assert len(diffs) == 1 and diffs[0].startswith("col5")
 
 
-# ------------------------------- ledger append eligibility (2026-12-21 lesson)
+# ---------------- ledger append eligibility: the target column's OWN rule decides (B1)
 
 
-def test_a_leg_whose_entity_is_not_in_the_ledger_is_refused(fake):
+def test_a_non_strict_mismatch_is_written_and_only_warns(fake):
+    """The Main Ledger's offchain C/E are NOT strict -- refusing would drop a real row."""
     leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Nobody At All", -1.0, "USD"])
-    reason = cc.leg_refusal(leg)
-    assert "Contributors contact information" in reason
-    assert "Nobody At All" in reason
+    refusal, warnings = cc.check_leg(leg)
+    assert refusal == ""
+    assert any("Contributors contact information" in w for w in warnings)
 
 
-def test_a_leg_whose_currency_is_not_in_the_ledger_is_refused(fake):
-    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Gary Teh", -1.0, "XYZ"])
-    reason = cc.leg_refusal(leg)
-    assert "Currencies" in reason
-    assert "XYZ" in reason
+def test_a_strict_mismatch_is_refused_before_anything_is_written(fake):
+    fake.validations[(MAIN, cc.OFFCHAIN_TAB, 2)] = _dv(
+        "='Contributors contact information'!$A$4:$A$1218", strict=True
+    )
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Nobody At All", -1.0, "USD"])
+    refusal, warnings = cc.check_leg(leg)
+    assert cc.STRICT_COLON in refusal
+    assert "Contributors contact information" in refusal
+    assert warnings == []
 
 
-def test_a_leg_that_matches_the_allowlists_is_appendable(fake):
+def test_a_leg_whose_values_are_in_the_allowlist_passes_silently(fake):
     leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Gary Teh", -1.0, "USD"])
-    assert cc.leg_refusal(leg) is None
+    assert cc.check_leg(leg) == ("", [])
 
 
-def test_a_managed_ledger_leg_is_checked_against_entities_and_states(fake):
+def test_a_column_with_no_validation_rule_is_not_checked(fake):
+    leg = cc.Leg(MAIN, "Some Other Tab", ["20261221", "d", "Ghost", -1.0, "XYZ"])
+    assert cc.check_leg(leg) == ("", [])
+
+
+def test_a_validation_that_is_not_an_allowlist_is_skipped(fake):
+    fake.validations[(MAIN, cc.OFFCHAIN_TAB, 2)] = {
+        "condition": {"type": "NUMBER_GREATER_THAN", "values": [{"userEnteredValue": "0"}]},
+        "strict": True,
+    }
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Nobody At All", -1.0, "USD"])
+    assert cc.check_leg(leg) == ("", [])
+
+
+def test_an_allowlist_rule_whose_source_range_cannot_be_read_is_skipped(fake):
+    fake.validations[(MAIN, cc.OFFCHAIN_TAB, 2)] = _dv("=", strict=True)
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Nobody At All", -1.0, "USD"])
+    assert cc.check_leg(leg) == ("", [])
+
+
+def test_a_blank_cell_is_never_validated(fake):
+    fake.validations[(MAIN, cc.OFFCHAIN_TAB, 2)] = _dv("=Currencies!$A$2:$A$1006", strict=True)
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "", -1.0, "USD"])
+    assert cc.check_leg(leg) == ("", [])
+
+
+def test_a_managed_ledger_leg_reads_its_own_strict_entities_and_states(fake):
     agl = "1Uo5p3nzWsD6HIw98tCiNYSBmSjXeGkdmopsXpket1Mc"  # AGL4
     fake.tabs[(agl, "Entities")] = [["Ledger Entities"], ["TrueSight DAO"], ["Gary Teh"]]
-    # States!A = Currency, States!C = Category -- 'Assets' must sit in COLUMN C.
-    fake.tabs[(agl, "States")] = [
-        ["Currency", "B", "Category"],
-        ["USD", "", "Equity"],
-        ["BRL", "", "Assets"],
-    ]
+    fake.tabs[(agl, "States")] = [["Currency"], ["USD"]]
+    fake.validations[(agl, cc.TRANSACTIONS_TAB, 2)] = _dv("=Entities!$A$2:$A$1745", strict=True)
+    fake.validations[(agl, cc.TRANSACTIONS_TAB, 4)] = _dv("=States!$A$2:$A$1000", strict=True)
     ok = cc.Leg(agl, cc.TRANSACTIONS_TAB, ["20261221", "d", "Gary Teh", -1.0, "USD", "Assets"])
-    assert cc.leg_refusal(ok) is None
+    assert cc.check_leg(ok) == ("", [])
     ghost = cc.Leg(agl, cc.TRANSACTIONS_TAB, ["20261221", "d", "Ghost", -1.0, "USD", "Assets"])
-    assert "Entities" in cc.leg_refusal(ghost)
-    bad_cat = cc.Leg(agl, cc.TRANSACTIONS_TAB, ["20261221", "d", "Gary Teh", 1.0, "USD", "Revenue"])
-    assert "States" in cc.leg_refusal(bad_cat)
+    assert "Entities!A2:A1745" in cc.check_leg(ghost)[0]
 
 
-def test_a_blank_entity_cell_is_not_treated_as_a_validation_failure(fake):
-    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "", -1.0, "USD"])
-    assert cc.leg_refusal(leg) is None
+def test_the_allowlist_is_read_once_for_both_legs(fake, monkeypatch):
+    calls: list = []
+    real = fake.get_values
+
+    def counting(spreadsheet_id, rng):
+        calls.append(rng)
+        return real(spreadsheet_id, rng)
+
+    monkeypatch.setattr(cc.sheets, "get_values", counting)
+    cc.claim(meta())
+    cc.handle(ctx())
+    allowlist_reads = [c for c in calls if "Currencies" in c or "Contributors contact" in c]
+    assert len(allowlist_reads) == 2  # one per allowlist tab, not one per leg
 
 
-def test_an_unmodelled_tab_is_not_validated(fake):
-    leg = cc.Leg(MAIN, "Some Other Tab", ["20261221", "d", "Ghost", -1.0, "XYZ"])
-    assert cc.leg_refusal(leg) is None
-
-
-def test_handle_refuses_and_marks_failed_when_the_ledger_would_reject_the_row(fake):
+def test_handle_refuses_and_marks_failed_when_the_column_is_strict(fake):
+    fake.validations[(MAIN, cc.OFFCHAIN_TAB, 2)] = _dv(
+        "='Contributors contact information'!$A$4:$A$1218", strict=True
+    )
     text = EVENT.replace("Warehouse Manager: Gary Teh", "Warehouse Manager: Nobody At All")
+    row = [UPDATE_ID, MESSAGE_ID, text, "", "Nobody At All", "offchain", ""]
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        row + ["USD", "100.00", "BRL", "520.00", "20261221", "", "NEW", ""]
+    )
+    plan = cc.handle(ctx(text))
+    assert legs(fake) == []  # nothing appended: no half-written row, no retry loop
+    assert cc.STRICT_COLON in plan.refused
+    assert plan.outcome == "FAILED"
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_FAILED
+
+
+def test_handle_writes_the_legs_when_the_column_only_warns(fake, caplog):
+    """Same mismatch, non-strict column: write it (GAS would) and leave a warning."""
+    text = EVENT.replace("Warehouse Manager: Gary Teh", "Warehouse Manager: Nobody At All")
+    row = [UPDATE_ID, MESSAGE_ID, text, "", "Nobody At All", "offchain", ""]
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        row + ["USD", "100.00", "BRL", "520.00", "20261221", "", "NEW", ""]
+    )
+    plan = cc.handle(ctx(text))
+    assert len(legs(fake)) == 2
+    assert plan.outcome == "PROCESSED"
+    assert "NOT strict" in caplog.text
+
+
+# ------------------------------------ the verified contributor name (review B2)
+
+
+def test_claim_writes_the_verified_contributor_name_into_column_d(fake):
+    cc.claim(meta(name="Gary Teh"))
+    assert intake_row(fake)[cc.CC_REPORTER_NAME_COL] == "Gary Teh"
+
+
+def test_claim_leaves_column_d_blank_when_no_name_was_verified(fake):
+    """Never guessed: no verified name -> the cell stays empty (GAS resolves it at :589)."""
+    cc.claim(meta())
+    assert intake_row(fake)[cc.CC_REPORTER_NAME_COL] == ""
+
+
+def test_handle_backfills_column_d_on_a_row_that_lost_the_name(fake):
     fake.tabs[(OPS, cc.INTAKE_TAB)].append(
         [
             UPDATE_ID,
             MESSAGE_ID,
-            text,
+            EVENT,
             "",
-            "Nobody At All",
+            "Gary Teh",
             "offchain",
             "",
             "USD",
@@ -554,14 +655,38 @@ def test_handle_refuses_and_marks_failed_when_the_ledger_would_reject_the_row(fa
             "",
         ]
     )
-    plan = cc.handle(ctx(text))
-    assert legs(fake) == []  # nothing appended: no half-written row, no retry loop
-    assert "Contributors contact information" in plan.refused
-    assert plan.outcome == "FAILED"
-    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_FAILED
+    plan = cc.handle(ctx(name="Gary Teh"))
+    assert intake_row(fake)[cc.CC_REPORTER_NAME_COL] == "Gary Teh"
+    assert plan.outcome == "PROCESSED"
 
 
-# ------------------------------------------------------ 100% coverage closure
+def test_handle_never_overwrites_a_reporter_name_already_on_the_row(fake):
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        [
+            UPDATE_ID,
+            MESSAGE_ID,
+            EVENT,
+            "Whoever GAS resolved",
+            "Gary Teh",
+            "offchain",
+            "",
+            "USD",
+            "100.00",
+            "BRL",
+            "520.00",
+            "20261221",
+            "",
+            "NEW",
+            "",
+        ]
+    )
+    cc.handle(ctx(name="Gary Teh"))
+    assert intake_row(fake)[cc.CC_REPORTER_NAME_COL] == "Whoever GAS resolved"
+
+
+def test_row_reporter_returns_blank_for_a_row_outside_the_tab(fake):
+    assert cc._row_reporter(99) == ""
+    assert cc._row_reporter(0) == ""
 
 
 def test_num_parses_and_returns_none_for_blank_and_junk():
@@ -625,7 +750,7 @@ def test_find_existing_ledger_lines_without_a_request_id_is_blank(fake):
 
 def test_a_leg_shorter_than_the_validated_column_skips_that_column(fake):
     leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "only two cells"])
-    assert cc.leg_refusal(leg) is None
+    assert cc.check_leg(leg) == ("", [])
 
 
 def test_handle_refuses_to_write_without_intake_meta(fake):

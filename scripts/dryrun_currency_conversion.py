@@ -115,6 +115,54 @@ def _intake_header() -> list:
     ]
 
 
+# The write path now reads the target column's OWN data-validation rule (Envoy review B1),
+# so the fake has to answer that read with the REAL rules and carry the allowlist tabs
+# those ranges point at -- otherwise every leg is checked against an empty list.
+_LIVE_RULES: dict = {}
+_LIVE_TABS: dict = {}
+
+
+def _fake_validation(spreadsheet_id, tab, col_index, key_path=None):
+    return _LIVE_RULES.get((spreadsheet_id, tab, col_index))
+
+
+def _rule(source: str, strict: bool = False) -> dict:
+    rule = {"condition": {"type": "ONE_OF_RANGE", "values": [{"userEnteredValue": source}]}}
+    if strict:
+        rule["strict"] = True
+    return rule
+
+
+def seed_offline() -> None:
+    """The Main Ledger's real offchain rules, as measured 2026-12-21 (non-strict)."""
+    _LIVE_RULES.clear()
+    _LIVE_TABS.clear()
+    _LIVE_RULES[(cc.MAIN_LEDGER_ID, cc.OFFCHAIN_TAB, 2)] = _rule(
+        "='Contributors contact information'!$A$4:$A$1218"
+    )
+    _LIVE_RULES[(cc.MAIN_LEDGER_ID, cc.OFFCHAIN_TAB, 4)] = _rule("=Currencies!$A$2:$A$1006")
+    _LIVE_TABS[(cc.MAIN_LEDGER_ID, "Currencies")] = [["Currency"], ["USD"], ["BRL"]]
+    _LIVE_TABS[(cc.MAIN_LEDGER_ID, "Contributors contact information")] = [
+        ["Name"],
+        [""],
+        [""],
+        ["Gary Teh"],
+    ]
+
+
+def seed_from_live() -> None:
+    """Read the offchain tab's real rules and the allowlist tabs they point at."""
+    seed_offline()  # the allowlist rows are then overwritten with the live ones
+    for col in range(6):
+        _LIVE_RULES[(cc.MAIN_LEDGER_ID, cc.OFFCHAIN_TAB, col)] = cc.sheets.column_data_validation(
+            cc.MAIN_LEDGER_ID, cc.OFFCHAIN_TAB, col
+        )
+    for tab in ("Currencies", "Contributors contact information"):
+        _LIVE_TABS[(cc.MAIN_LEDGER_ID, tab)] = cc.sheets.get_values(
+            cc.MAIN_LEDGER_ID, f"'{tab}'!A:A"
+        )
+
+
 def _swap(fake: RecordingSheets):
     """Point the module's sheet layer at the fake; returns the previous bindings."""
     saved = (
@@ -122,11 +170,13 @@ def _swap(fake: RecordingSheets):
         cc.sheets.append_row_raw,
         cc.sheets.batch_update,
         cc.sheets.update_cell_raw,
+        cc.sheets.column_data_validation,
     )
     cc.sheets.get_values = fake.get_values
     cc.sheets.append_row_raw = fake.append_row_raw
     cc.sheets.batch_update = fake.batch_update
     cc.sheets.update_cell_raw = fake.update_cell_raw
+    cc.sheets.column_data_validation = _fake_validation
     return saved
 
 
@@ -136,6 +186,7 @@ def _restore(saved) -> None:
         cc.sheets.append_row_raw,
         cc.sheets.batch_update,
         cc.sheets.update_cell_raw,
+        cc.sheets.column_data_validation,
     ) = saved
 
 
@@ -167,13 +218,13 @@ def exercise(case: dict) -> tuple[list, list]:
     offchain = [["Date", "Description", "Fund Handler", "Amount", "Inventory Type"]]
     # The tab is rewound to its pre-append height, so the appended rows land exactly where
     # GAS's did (line numbers from the Ledger Lines cell) and can be compared positionally.
-    fake = RecordingSheets(
-        {
-            (cc.OPS_SHEET_ID, cc.INTAKE_TAB): seed,
-            (cc.OPS_SHEET_ID, cc.CHAT_LOGS_TAB): [["update_id", "", "", "message_id"]],
-            (cc.MAIN_LEDGER_ID, cc.OFFCHAIN_TAB): offchain,
-        }
-    )
+    tabs = {
+        (cc.OPS_SHEET_ID, cc.INTAKE_TAB): seed,
+        (cc.OPS_SHEET_ID, cc.CHAT_LOGS_TAB): [["update_id", "", "", "message_id"]],
+        (cc.MAIN_LEDGER_ID, cc.OFFCHAIN_TAB): offchain,
+    }
+    tabs.update(_LIVE_TABS)  # the allowlist tabs the validation ranges point at
+    fake = RecordingSheets(tabs)
     saved = _swap(fake)
     try:
         meta = IntakeMeta(text=text, update_id=update_id, message_id=message_id)
@@ -284,9 +335,11 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.offline:
+        seed_offline()
         cases = offline_cases()
     else:
         try:
+            seed_from_live()
             cases = live_cases(args.limit)
         except Exception as exc:  # noqa: BLE001 - report, never traceback at the operator
             print(f"could not read the ledgers ({exc}); re-run with --offline", file=sys.stderr)

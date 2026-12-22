@@ -64,6 +64,12 @@ class IntakeMeta:
     text: str
     update_id: str
     message_id: str
+    # The contributor name Edgar has ALREADY authenticated from the submission's digital
+    # signature. Flows write it into their reporter column instead of re-resolving the
+    # signature themselves (CurrencyConversion.js:589 does that lookup in Apps Script).
+    # None when the caller could not verify one -- the column is then left blank, never
+    # guessed.
+    contributor_name: str | None = None
 
 
 @dataclass(frozen=True)

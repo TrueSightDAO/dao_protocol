@@ -63,12 +63,14 @@ FAILED, which is GAS's own terminal outcome) is never put back to ``'NEW'``, bec
 would re-expose an already-booked event to the Apps Script cron and double-post it
 (#236/#239). A row already at ``'NEW'`` is a no-op, so release is idempotent.
 
-Not ported yet -- each RAISES for now so Apps Script keeps the work: the managed-ledger
-validation against the Shipment Ledger Listing, the reporter-name resolution from the
-digital signature (:589 ``findContributorByDigitalSignature``), the chat-log status-date
-fallback for a non-8-digit Conversion Date (:604-608), and the canonical-currency list
-fetch (:88 currencies.json -- :func:`parse` returns the raw trimmed label and NEVER an
-upper-cased guess: see the 2026-09-18 'BRAZILIAN REIS' incident at :79-87).
+Still released to Apps Script (each RAISES so the cron keeps the work), tracked as the
+PR #241 follow-up tickets: the managed-ledger branch (validation against the Shipment
+Ledger Listing + the 6-column ``Transactions`` legs), the :604-608 chat-log status-date
+fallback for a non-8-digit Conversion Date, the signature->name FALLBACK lookup (:589
+``findContributorByDigitalSignature``) for a caller that passes no verified name, and the
+canonical-currency list fetch (:88 currencies.json -- :func:`parse` returns the raw
+trimmed label and NEVER an upper-cased guess: see the 2026-09-18 'BRAZILIAN REIS'
+incident at :79-87).
 """
 
 from __future__ import annotations
@@ -323,13 +325,33 @@ def _set_status(row: int, status: str) -> None:
     )
 
 
+def _row_reporter(row: int) -> str:
+    """What column D currently holds for this intake row ("" when blank/out of range)."""
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(INTAKE_TAB)}!A:O") or []
+    if row < 1 or row > len(rows):
+        return ""
+    return _cell(rows[row - 1], CC_REPORTER_NAME_COL)
+
+
+def _fill_reporter(row: int, name: str) -> None:
+    """Write the contributor name Edgar already VERIFIED into column D (review B2).
+
+    Apps Script resolves the reporter from the digital signature itself at :589; Edgar has
+    already authenticated the signer, so the name is passed through and never re-derived.
+    A blank name, or a cell that already holds one, is left alone -- this only fills a hole.
+    """
+    if not name or _row_reporter(row):
+        return
+    sheets.batch_update(OPS_SHEET_ID, [{"range": f"{_q(INTAKE_TAB)}!D{row}", "values": [[name]]}])
+
+
 def _intake_row_values(event: Event, text: str, meta: IntakeMeta, status: str) -> list:
     """Exactly GAS's ``rowToAppend`` (:294-310), with our claim status in col N."""
     return [
         meta.update_id,
         meta.message_id,
         text,
-        "",  # D reporter name -- resolved from the signature, not ported yet
+        str(meta.contributor_name or "").strip(),  # D the VERIFIED reporter (review B2)
         event.warehouse_manager,
         event.ledger_name,
         event.ledger_url,
@@ -438,74 +460,103 @@ def find_existing_ledger_lines(spreadsheet_id: str, tab: str, request_id: str) -
     return ",".join(hits)
 
 
-# ------------------------------------------ ledger append eligibility (2026-12-21 lesson)
-# Shipment ledgers carry STRICT data validation on Transactions!C (Entities), E
-# (States!A) and F (States!C). A GAS setValues/appendRow that fails validation leaves a
-# HALF-WRITTEN A:B row and retries on every run. append_row_raw (valueInputOption=RAW)
-# does not trip the validator at all, so it would instead write an entity the ledger has
-# never heard of -- silently breaking every downstream SUM and join. Neither outcome is
-# acceptable, so the native writer PRE-CHECKS the target's allowlists and refuses.
-#
-# Verified live 2026-12-21 against AGL4 (1Uo5p3nzWsD6HIw98tCiNYSBmSjXeGkdmopsXpket1Mc):
-#   Transactions!C -> =Entities!$A$2:$A$1745   strict=True
-#   Transactions!E -> =States!$A$2:$A$1000     strict=True
-#   Transactions!F -> =States!$C$2:$C$1000     strict=True
-# and against the Main Ledger 'offchain transactions':
-#   !C -> ='Contributors contact information'!$A$4:$A$1218
-#   !E -> =Currencies!$A$2:$A$1006
-VALIDATION_COLS: dict[str, dict[int, tuple[str, str]]] = {
-    TRANSACTIONS_TAB: {
-        2: ("Entities", "A2:A"),  # C  entity / warehouse manager (STRICT)
-        4: ("States", "A2:A"),  # E  currency                  (STRICT)
-        5: ("States", "C2:C"),  # F  category                  (STRICT)
-    },
-    OFFCHAIN_TAB: {
-        2: ("Contributors contact information", "A4:A"),  # C  fund handler
-        4: ("Currencies", "A2:A"),  # E  inventory type
-    },
-}
+# --------------------------------- ledger append eligibility (Envoy review B1, 2026-12-21)
+# A target column's OWN data-validation rule decides what we may write -- there is no
+# static allowlist here on purpose, so a governor tightening or loosening a column is
+# picked up with no code change:
+#   strict == true   Sheets REJECTS any value outside the list. GAS's setValues/appendRow
+#                    then leaves a HALF-WRITTEN A:B row that retries on every run, and
+#                    append_row_raw (valueInputOption=RAW) would instead slip an unlisted
+#                    entity past the validator entirely -- neither is acceptable, so the
+#                    leg is REFUSED before anything is written.
+#   strict unset     Sheets only WARNS and stores the value (that is how the Main Ledger's
+#                    'offchain transactions' C and E are configured). Refusing there DROPS
+#                    a conversion Apps Script would have booked, so write the row and log
+#                    a warning.
+# Measured live 2026-12-21: the shipment ledgers' Transactions!C/E/F are strict (against
+# Entities!A and States!A/C); the Main Ledger's offchain C/E are not.
+STRICT_COLON = "column's data validation is STRICT"
 
 
-def _allowlist(spreadsheet_id: str, tab: str, rng: str, cache: dict) -> set[str]:
-    """Allowed values for one validation range, read once per handle() call."""
-    key = (spreadsheet_id, tab, rng)
-    if key not in cache:
-        rows = sheets.get_values(spreadsheet_id, f"{_q(tab)}!{rng}") or []
-        cache[key] = {_cell(row, 0) for row in rows if _cell(row, 0)}
+@dataclass(frozen=True)
+class ColumnRule:
+    """One column's allowlist validation: where the list lives, and whether it is strict."""
+
+    source_tab: str
+    source_range: str
+    strict: bool
+
+
+def _split_source(source: str) -> tuple[str, str]:
+    """``=Entities!$A$2:$A$1745`` / ``='Contributors contact information'!$A$4:$A$1218``."""
+    tab, _, rng = source.lstrip("=").partition("!")
+    return tab.strip().strip("'"), rng.replace("$", "")
+
+
+def _column_rule(spreadsheet_id: str, tab: str, col: int, cache: dict) -> ColumnRule | None:
+    """The allowlist rule on one target column, or None when the column has none."""
+    key = ("rule", spreadsheet_id, tab, col)
+    if key in cache:
+        return cache[key]
+    cache[key] = None
+    dv = sheets.column_data_validation(spreadsheet_id, tab, col)
+    cond = (dv or {}).get("condition") or {}
+    if cond.get("type") != "ONE_OF_RANGE":
+        return None  # no rule, or a rule that is not an allowlist (numbers/dates/text)
+    source = ((cond.get("values") or [{}])[0] or {}).get("userEnteredValue") or ""
+    src_tab, src_range = _split_source(str(source))
+    if src_tab and src_range:
+        cache[key] = ColumnRule(src_tab, src_range, bool((dv or {}).get("strict")))
     return cache[key]
 
 
-def leg_refusal(leg: Leg, cache: dict | None = None) -> str | None:
-    """Reason this leg must NOT be appended, or None when the target will accept it."""
-    spec = VALIDATION_COLS.get(leg.tab)
-    if spec is None:
-        return None
+def _allowed(spreadsheet_id: str, rule: ColumnRule, cache: dict) -> set[str]:
+    """The values the rule's source range allows, read once per handle() call."""
+    key = ("list", spreadsheet_id, rule.source_tab, rule.source_range)
+    if key not in cache:
+        rows = sheets.get_values(spreadsheet_id, f"{_q(rule.source_tab)}!{rule.source_range}")
+        cache[key] = {_cell(row, 0) for row in (rows or []) if _cell(row, 0)}
+    return cache[key]
+
+
+def check_leg(leg: Leg, cache: dict | None = None) -> tuple[str, list[str]]:
+    """``(refusal, warnings)`` for one leg against its target columns' LIVE rules."""
     cache = {} if cache is None else cache
-    for col, (tab, rng) in spec.items():
-        if col >= len(leg.values):
-            continue
-        raw = leg.values[col]
+    warnings: list[str] = []
+    for col, raw in enumerate(leg.values):
         value = str(raw if raw is not None else "").strip()
         if not value:
             continue  # a blank cell is not validated
-        if value not in _allowlist(leg.spreadsheet_id, tab, rng, cache):
-            letter = chr(ord("A") + col)
+        rule = _column_rule(leg.spreadsheet_id, leg.tab, col, cache)
+        if rule is None or value in _allowed(leg.spreadsheet_id, rule, cache):
+            continue
+        letter = chr(ord("A") + col)
+        detail = (
+            f"{leg.tab} col {letter}: {value!r} is not in "
+            f"{rule.source_tab}!{rule.source_range} on that spreadsheet"
+        )
+        if rule.strict:
             return (
-                f"{leg.tab} col {letter}: {value!r} is not in {tab}!{rng} on that "
-                f"spreadsheet -- the ledger's STRICT data validation would reject the row "
-                f"(Apps Script leaves a half-written A:B row that retries every run), so "
-                f"this leg is refused before it is written"
-            )
-    return None
+                f"{detail} -- that {STRICT_COLON}, so the write would be rejected (Apps "
+                f"Script leaves a half-written A:B row and retries every run); this leg "
+                f"is refused before it is written"
+            ), warnings
+        warnings.append(
+            f"{detail} -- that column's validation is NOT strict, so Sheets stores the "
+            f"value with a warning; writing it anyway"
+        )
+    return "", warnings
 
 
-def refuse_unvalidated_legs(plan: Plan, cache: dict | None = None) -> None:
-    """Set ``plan.refused`` when any planned leg would fail the target's validation."""
+def check_legs(plan: Plan, cache: dict | None = None) -> None:
+    """Refuse the plan on a STRICT mismatch; log a warning on a non-strict one."""
     cache = {} if cache is None else cache
     for leg in plan.legs:
-        reason = leg_refusal(leg, cache)
-        if reason:
-            plan.refused = reason
+        refusal, warnings = check_leg(leg, cache)
+        for text in warnings:
+            logger.warning("currency_conversion: %s", text)
+        if refusal:
+            plan.refused = refusal
             return
 
 
@@ -534,10 +585,10 @@ def handle(ctx: NativeContext) -> Plan:
     plan = build_plan(event, ctx.text, _now_iso())
     if plan.unsupported:
         raise RuntimeError(f"currency_conversion: {plan.unsupported}")
-    # Never append a row the target ledger's data validation would reject (2026-12-21).
-    # Runs before the dry-run return too, so a dry run REPORTS the refusal instead of
-    # claiming the legs are writable.
-    refuse_unvalidated_legs(plan)
+    # Never append a row the target column's STRICT data validation would reject, and
+    # warn on a non-strict mismatch (Envoy review B1). Runs before the dry-run return too,
+    # so a dry run REPORTS the refusal instead of claiming the legs are writable.
+    check_legs(plan)
     if ctx.dry_run:
         plan.outcome = "DRY_RUN"
         return plan
@@ -549,6 +600,7 @@ def handle(ctx: NativeContext) -> Plan:
     row = _intake_row_for(ctx.intake.update_id, ctx.intake.message_id)
     if row is None:
         raise RuntimeError(f"currency_conversion: intake row for {ctx.intake.update_id} vanished")
+    _fill_reporter(row, ctx.intake.contributor_name or "")
     current = _row_status(row)
     if current in (STATUS_PROCESSED, STATUS_FAILED):
         # Somebody already resolved this submission -- a prior Edgar run, or the Apps
