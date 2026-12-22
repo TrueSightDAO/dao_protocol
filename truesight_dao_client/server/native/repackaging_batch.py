@@ -12,20 +12,35 @@ What the Apps Script does, and what this module mirrors:
 * per row reads ``- Request ID: <uuid>`` and ``- Batch Payload (base64 JSON): <b64>``,
   base64-decodes the payload and JSON-parses it -- :func:`parse`;
 * dedupes on ``Currency Creation`` column B, matching the bare request id **or** the
-  ``{request_id}#`` prefix the per-output rows carry -- :func:`request_id_present`;
-* then (PR 2 of KAN-302) fans the batch out: one ``Currency Creation`` row per output,
-  one ``Currencies`` row per output, a composition file under
-  ``currency-compositions/{request_id}.json`` and a ``currencies.json`` rebuild.
+  ``{request_id}#`` prefix the per-output rows carry -- :func:`request_id_present`.
 
-Scope of THIS change (PR 1): the module skeleton plus :func:`parse` and its tests.
-``handler`` / ``claim`` / ``release`` are deliberately **not** wired -- ``handler=None``
-is legal in :class:`FlowSpec` and the runner reports such a flow as ``failed``, so the
-flow can never look like a success while it has no write path. The flow is off by
-default (``DAO_PROTOCOL_NATIVE_REPACKAGING_BATCH``) and nothing here is armed.
+The claim marker (why it looks like this)
+=========================================
 
-``FlowSpec.spreadsheet_id`` is the Main Ledger -- the ledger of record this flow
-writes ``Currencies`` rows to, and therefore the right granularity for the advisory
-lock. The claim row itself lands in the ops spreadsheet (PR 2).
+``requestIdExists_`` is the reader that decides whether the Apps Script cron skips a
+batch, and it matches, in column B of ``Currency Creation``, either the bare request id
+or anything starting with ``{request_id}#``. A claim therefore has to be published INTO
+that same column, in a form that reader matches -- otherwise the cron re-processes a
+batch Edgar has already taken.
+
+:func:`claim` appends a row whose request-id cell is ``{request_id}#EDGAR CLAIMED``. That
+is a ``requestIdExists_`` hit, so the cron backs off; and it is neither the bare id nor a
+per-output key, so :func:`processed` (and therefore :func:`seen`) never mistakes our own
+lock for a finished batch. :func:`release` clears that one cell, handing the batch back
+to the cron -- and only ever clears a row that is STILL ``EDGAR CLAIMED``. A row already
+resolved (bare id, or ``{id}#{n}`` written by a handler) is never un-marked: that would
+re-expose a booked batch and double-post it (#236/#239).
+
+The claim row carries the timestamp and the marker and nothing else -- no
+``suggested_currency``, no ``unit_cost_usd``, no holder. Inventing those would make the
+lock indistinguishable from a real currency definition downstream (see the 2026-09-18
+'BRAZILIAN REIS' incident).
+
+Scope of this change: :func:`parse`, the dedupe predicates, and :func:`claim` /
+:func:`release`. ``handler`` is still ``None``, which is legal in :class:`FlowSpec` and
+makes the runner report the flow as ``failed``, so it cannot look like a success while
+it has no write path. The flow stays off by default
+(``DAO_PROTOCOL_NATIVE_REPACKAGING_BATCH``); nothing here is armed.
 
 Parity notes (kept deliberately, not bugs):
 
@@ -51,15 +66,17 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from ..sheets import base as sheets
-from .base import FlowSpec, register
+from .base import FlowSpec, IntakeMeta, register
 
 logger = logging.getLogger("dao_protocol.native.repackaging_batch")
 
 FLOW = "repackaging_batch"
 EVENT_TAG = "[REPACKAGING BATCH EVENT]"
 GAS_ACTION = "processRepackagingBatchesFromTelegramChatLogs"
+CLAIMED_BY = "Edgar native (KAN-302)"
 
 # Spreadsheets and tabs (identical to the Apps Script defaults).
 OPS_SHEET_ID = "1qbZZhf-_7xzmDTriaJVWj6OZshyQsFkdsAV8-pyzASQ"
@@ -76,6 +93,7 @@ CHAT_LOGS_TEXT_COL0 = 6  # G
 # Currency Creation, 0-based: A created_at_utc | B request_id | C suggested_currency
 # | D unit_cost_usd | E holder | F per_output_json.
 CC_COL_REQUEST_ID = 1  # B -- the dedupe key the Apps Script matches on
+CURRENCY_CREATION_WIDTH = 6  # A:F
 
 # Currencies (Main Ledger), 0-based. The Apps Script configures these as 1-based
 # columns 2 / 14 / 15, i.e. B / N / O.
@@ -85,8 +103,23 @@ CURRENCIES_COL_COMPOSITION_URL = 14  # O  composition JSON raw URL
 
 COMPOSITIONS_DIR = "currency-compositions"
 
+# The claim marker. ``requestIdExists_`` matches ``{id}`` or ``{id}#*`` in Currency
+# Creation column B, so the marker must start with ``{id}#`` to silence the cron -- and
+# must be neither the bare id nor a per-output key, so our own dedupe cannot read our
+# lock as a finished batch.
+STATUS_CLAIMED = "EDGAR CLAIMED"
+CLAIM_SUFFIX = "#" + STATUS_CLAIMED
+
 _REQUEST_ID_RE = re.compile(r"- Request ID:\s*(\S+)")
 _PAYLOAD_RE = re.compile(r"- Batch Payload \(base64 JSON\):\s*([A-Za-z0-9+/=]+)")
+
+
+def _q(tab: str) -> str:
+    return "'" + tab.replace("'", "''") + "'"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # --- parsing (the Apps Script scan loop + the input of processBatchData_) ---------
@@ -179,8 +212,9 @@ def parse(message: str | None, row_number: int | None = None) -> BatchRequest:
 def request_id_present(request_id: str | None, existing: Iterable[object]) -> bool:
     """True when ``request_id`` is already keyed in Currency Creation column B.
 
-    The Apps Script matches the bare id (a claim row) **or** the ``{id}#`` prefix the
-    per-output rows are keyed with, so a half-written batch is never re-processed.
+    The exact ``requestIdExists_`` predicate: the bare id, **or** anything starting with
+    ``{request_id}#`` (the per-output keys, and our own claim marker). This is what the
+    Apps Script cron sees -- use :func:`processed` to ask whether a batch is finished.
     """
     want = (request_id or "").strip()
     if not want:
@@ -193,27 +227,147 @@ def request_id_present(request_id: str | None, existing: Iterable[object]) -> bo
     return False
 
 
-def _q(tab: str) -> str:
-    return "'" + tab.replace("'", "''") + "'"
+def claim_marker(request_id: str | None) -> str:
+    """The Currency Creation marker the Apps Script cron backs off from."""
+    return f"{(request_id or '').strip()}{CLAIM_SUFFIX}"
+
+
+def is_claim_key(value: object) -> bool:
+    """True for OUR lock row -- a claim is not a finished batch."""
+    return str(value or "").strip().endswith(CLAIM_SUFFIX)
+
+
+def claimed(request_id: str | None, existing: Iterable[object]) -> bool:
+    """True when Edgar already holds the claim on this request id."""
+    want = (request_id or "").strip()
+    if not want:
+        return False
+    marker = claim_marker(want)
+    return any(str(raw or "").strip() == marker for raw in existing)
+
+
+def processed(request_id: str | None, existing: Iterable[object]) -> bool:
+    """True when a NON-claim key proves the batch was really booked.
+
+    ``requestIdExists_`` cannot tell a lock from a result, so this does: the bare id
+    (the Apps Script's own key) or a ``{id}#{n}`` per-output key count, our
+    ``{id}#EDGAR CLAIMED`` lock does not. Without this split, claiming a batch would
+    make :func:`seen` report it as already processed -- the self-block.
+    """
+    want = (request_id or "").strip()
+    if not want:
+        return False
+    prefix = want + "#"
+    for raw in existing:
+        value = str(raw or "").strip()
+        if value == want:
+            return True
+        if value.startswith(prefix) and not is_claim_key(value):
+            return True
+    return False
+
+
+def _currency_creation_col_b() -> list[str]:
+    """Column B of ``Currency Creation``, row-aligned (index 0 == row 1)."""
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(CURRENCY_CREATION_TAB)}!B:B") or []
+    return [str(row[0]).strip() if row else "" for row in rows]
 
 
 def currency_creation_request_ids() -> list[str]:
-    """Column B of ``Currency Creation`` -- the dedupe source (GAS requestIdExists_)."""
-    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(CURRENCY_CREATION_TAB)}!B2:B") or []
-    return [str(row[0]).strip() for row in rows if row and str(row[0]).strip()]
+    """The non-empty request ids of ``Currency Creation`` column B (header dropped)."""
+    return [value for value in _currency_creation_col_b()[1:] if value]
 
 
 def seen(text: str) -> bool:
-    """FlowSpec dedupe probe: the Request ID is already in ``Currency Creation``."""
+    """FlowSpec dedupe probe: is this batch already booked? A claim is not a booking."""
     request = parse(text)
     if not request.request_id:
         return False
-    return request_id_present(request.request_id, currency_creation_request_ids())
+    return processed(request.request_id, currency_creation_request_ids())
 
 
 def dedupe_key(text: str) -> str:
     """Stable non-PII join key for the shadow log: the Request ID (a uuid)."""
     return parse(text).request_id or ""
+
+
+# --- claim / release (the marker the Apps Script cron reads) ----------------------
+
+
+def claim_row_values(request_id: str) -> list[str]:
+    """The lock row: timestamp + marker, and no invented currency/unit-cost/holder."""
+    return [_now_iso(), claim_marker(request_id)] + [""] * (CURRENCY_CREATION_WIDTH - 2)
+
+
+def claim(meta: IntakeMeta) -> None:
+    """Publish the ``{request_id}#EDGAR CLAIMED`` marker BEFORE any ledger write.
+
+    The marker is a ``requestIdExists_`` hit, so the Apps Script cron skips the batch
+    from here on. Anything unusable is RAISED, which leaves the batch entirely to Apps
+    Script -- a claim on a row we cannot process would strand it.
+    """
+    request = parse(meta.text)
+    if not request.is_batch_event:
+        raise RuntimeError(f"repackaging_batch: refusing to claim a row with no {EVENT_TAG} tag")
+    if request.errors or not request.request_id:
+        detail = request.errors[0] if request.errors else "no Request ID"
+        raise RuntimeError(f"repackaging_batch: refusing to claim an unusable row -- {detail}")
+
+    request_id = request.request_id
+    existing = currency_creation_request_ids()
+    if claimed(request_id, existing):
+        logger.info("repackaging_batch: %s already claimed by Edgar -- nothing to do", request_id)
+        return
+    if processed(request_id, existing):
+        logger.info(
+            "repackaging_batch: %s is already booked in %s -- not claiming it",
+            request_id,
+            CURRENCY_CREATION_TAB,
+        )
+        return
+
+    sheets.append_row_raw(
+        OPS_SHEET_ID,
+        f"{_q(CURRENCY_CREATION_TAB)}!A:F",
+        claim_row_values(request_id),
+    )
+    if not claimed(request_id, currency_creation_request_ids()):
+        raise RuntimeError(
+            f"repackaging_batch: claim row for {request_id} did not land in "
+            f"{CURRENCY_CREATION_TAB} -- refusing to hand the batch on"
+        )
+
+
+def release(meta: IntakeMeta) -> None:
+    """Hand the batch back to the Apps Script cron -- but ONLY our own open claim.
+
+    Release is the undo of :func:`claim`, not a reset button. A row a handler already
+    resolved (bare id, or a ``{id}#{n}`` per-output key) is never un-marked: that would
+    re-expose a booked batch to the cron and double-post it. A batch with no claim row
+    is a no-op, so release is idempotent.
+    """
+    request_id = parse(meta.text).request_id
+    if not request_id:
+        logger.warning("repackaging_batch: no Request ID to release from this row")
+        return
+
+    marker = claim_marker(request_id)
+    for index, value in enumerate(_currency_creation_col_b()):
+        if value != marker:
+            continue
+        row_number = index + 1
+        sheets.batch_update(
+            OPS_SHEET_ID,
+            [
+                {
+                    "range": f"{_q(CURRENCY_CREATION_TAB)}!B{row_number}",
+                    "values": [[""]],
+                }
+            ],
+        )
+        logger.info("repackaging_batch: released claim row %s for %s", row_number, request_id)
+        return
+    logger.info("repackaging_batch: no claim row to release for %s", request_id)
 
 
 # --- registration ----------------------------------------------------------------
@@ -224,11 +378,11 @@ SPEC = register(
         name=FLOW,
         event_tags=(EVENT_TAG,),
         spreadsheet_id=MAIN_LEDGER_ID,
-        handler=None,  # PR 2 of KAN-302 -- no write path yet, so this cannot look like success
+        handler=None,  # KAN-302 PR 2 -- no write path yet, so this cannot look like success
         seen=seen,
         dedupe_key=dedupe_key,
-        claim=None,  # PR 2: the Currency Creation claim row the cron dedupes on
-        release=None,  # PR 2: blank that claim row's request_id
+        claim=claim,
+        release=release,
         replaces_actions=(GAS_ACTION,),
     )
 )
