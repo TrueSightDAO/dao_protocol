@@ -209,6 +209,7 @@ class Plan:
     cells: dict[str, object] = field(default_factory=dict)
     outcome: str = ""
     ledgers: list = field(default_factory=list)
+    side_effects: list = field(default_factory=list)
 
 
 def _update_id_cell(update_id: str) -> object:
@@ -310,6 +311,12 @@ def _offchain(reason: str) -> LedgerResolution:
     return LedgerResolution(ledger_name=OFFCHAIN_NAME, ledger_url=OFFCHAIN_URL, reason=reason)
 
 
+CONTRIBUTORS_TAB = "Contributors contact information"
+CONTRIBUTORS_START_ROW = 5  # GAS CONTRIBUTORS_DATA_START_ROW (row 4 is the header)
+CONTRIBUTORS_NAME_COL = 0  # A
+QR_MANAGER_COL = 20  # U -- Manager Name
+QR_MANAGER_COL_LETTER = chr(ord("A") + QR_MANAGER_COL)
+
 QR_TAB = "Agroverse QR codes"
 QR_CODE_COL = 0  # A
 QR_LEDGER_COL = 2  # C  -- the ledger shortcut
@@ -323,6 +330,7 @@ class QrRecord:
     qr_code: str = ""
     currency: str = ""
     ledger_shortcut: str = ""
+    row: int = 0
 
 
 def lookup_qr(qr_code: str | None) -> QrRecord | None:
@@ -336,14 +344,73 @@ def lookup_qr(qr_code: str | None) -> QrRecord | None:
     if not wanted:
         return None
     rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(QR_TAB)}!A2:AB") or []
-    for row in rows:
+    for i, row in enumerate(rows):
         if _cell(row, QR_CODE_COL).strip() == wanted:
             return QrRecord(
                 qr_code=wanted,
                 currency=_cell(row, QR_CURRENCY_COL).strip(),
                 ledger_shortcut=_cell(row, QR_LEDGER_COL).strip(),
+                row=i + 2,  # the read starts at A2, so index i is sheet row i+2
             )
     return None
+
+
+@dataclass
+class RecipientAdd:
+    """What ``addNewRecipient()`` would do -- the decision, before any write."""
+
+    name: str = ""
+    exists: bool = False
+    row: int | None = None
+
+
+def plan_recipient_add(recipient_name: str | None, column: list) -> RecipientAdd:
+    """``recipientExists()`` + ``addNewRecipient()``'s row pick, as one decision.
+
+    Case-insensitive on column A, and the target is the FIRST EMPTY cell at or
+    after row 5 -- not the end of the tab (L645-660 fills gaps, and a gap is
+    what the script would write into).
+    """
+    name = str(recipient_name or "").strip()
+    if not name:
+        return RecipientAdd()
+    wanted = name.lower()
+    data = column[CONTRIBUTORS_START_ROW - 1 :]
+    for row in data:
+        if _cell(row, CONTRIBUTORS_NAME_COL).strip().lower() == wanted:
+            return RecipientAdd(name=name, exists=True)
+    for offset, row in enumerate(data):
+        if not _cell(row, CONTRIBUTORS_NAME_COL).strip():
+            return RecipientAdd(name=name, row=CONTRIBUTORS_START_ROW + offset)
+    return RecipientAdd(name=name, row=max(len(column) + 1, CONTRIBUTORS_START_ROW))
+
+
+def plan_side_effects(report: InventoryReport, qr: QrRecord | None) -> list[dict]:
+    """The two writes GAS makes for a NEW, authorized movement (L1128-1150).
+
+    Pure: returns the ``batch_update`` payload. Neither write is fatal -- the
+    script only Logger.log's a warning if one fails, so the caller may too.
+    """
+    effects: list[dict] = []
+    recipient = str(report.recipient_name or "").strip()
+    if recipient:
+        column = sheets.get_values(MAIN_LEDGER_ID, f"{_q(CONTRIBUTORS_TAB)}!A:A") or []
+        add = plan_recipient_add(recipient, column)
+        if add.row is not None:
+            effects.append(
+                {
+                    "range": f"{_q(CONTRIBUTORS_TAB)}!A{add.row}",
+                    "values": [[add.name]],
+                }
+            )
+        if qr is not None and qr.row:
+            effects.append(
+                {
+                    "range": f"{_q(QR_TAB)}!{QR_MANAGER_COL_LETTER}{qr.row}",
+                    "values": [[recipient]],
+                }
+            )
+    return effects
 
 
 def ledger_catalog() -> list[list]:
@@ -642,6 +709,7 @@ def handle(ctx: NativeContext) -> Plan:
     # typed item, which would book a real movement against an inventory item
     # nobody can point at a physical bag for.
     qr_ledger_shortcut = ""
+    qr: QrRecord | None = None
     if report.qr_code:
         qr = lookup_qr(report.qr_code)
         if qr is None:
@@ -694,6 +762,9 @@ def handle(ctx: NativeContext) -> Plan:
         f"{'ABCDEFGHIJKLMN'[i]}{movement_row_number}": value for i, value in enumerate(row)
     }
     plan.outcome = "recorded"
+    # Planned here (not in the write block) so a dry run still reports them --
+    # the only read is the Contributors column, so this mutates nothing.
+    plan.side_effects = plan_side_effects(report, qr)
     if ctx.dry_run:
         return plan
     sheets.batch_update(
@@ -707,6 +778,14 @@ def handle(ctx: NativeContext) -> Plan:
     )
     logger.info("inventory_movement: recorded %s", plan.update_id)
     plan.ledgers = settle_ledgers(datetime.now(timezone.utc), only_row=movement_row_number)
+    # B2 -- the recipient + QR-manager side effects (GAS L1128-1150). The
+    # movement is already booked, so a failure here is logged and NOT raised:
+    # raising would make the runner release a row that is genuinely recorded.
+    try:
+        if plan.side_effects:
+            sheets.batch_update(MAIN_LEDGER_ID, plan.side_effects)
+    except Exception as exc:
+        logger.warning("inventory_movement: side effects failed: %s", exc)
     return plan
 
 

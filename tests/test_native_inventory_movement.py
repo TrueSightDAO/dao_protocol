@@ -104,11 +104,17 @@ def qr_row(code="2024OSCAR_20260121_12", currency="", shortcut=""):
 class FakeSheets:
     """In-memory stand-in for sheets.base with the calls the flow uses."""
 
-    def __init__(self, inventory=None, chat=None, shipment=None, qr=None):
+    def __init__(self, inventory=None, chat=None, shipment=None, qr=None, contributors=None):
         self.inventory = [list(INVENTORY_HEADERS)] + list(inventory or [])
         self.chat = list(chat if chat is not None else [chat_row()])
         self.shipment = [list(row) for row in shipment] if shipment is not None else shipment_rows()
         self.qr = [list(row) for row in (qr if qr is not None else [qr_row()])]
+        # rows 1-4 are the script's header block (data starts at row 5), so the
+        # first empty cell the recipient write can land on is row 5.
+        self.contributors = [
+            list(row)
+            for row in (contributors if contributors is not None else [["Name"], [""], [""], [""]])
+        ]
         self.appends: list = []
         self.updates: list = []
 
@@ -119,6 +125,8 @@ class FakeSheets:
             return self.shipment
         if sid == im.MAIN_LEDGER_ID and im.QR_TAB in rng:
             return [list(row) for row in self.qr]
+        if sid == im.MAIN_LEDGER_ID and im.CONTRIBUTORS_TAB in rng:
+            return [list(row) for row in self.contributors]
         assert sid == im.OPS_SHEET_ID, sid
         if "Inventory Movement" in rng:
             if rng.endswith("!A1:N"):
@@ -140,15 +148,33 @@ class FakeSheets:
         self.inventory.append(list(row))
         return {}
 
+    @staticmethod
+    def _set_cell(rows, number, col_index, value):
+        while len(rows) < number:
+            rows.append([""])
+        row = rows[number - 1]
+        while len(row) <= col_index:
+            row.append("")
+        row[col_index] = value
+
     def batch_update(self, sid, data):
         self.updates.append((sid, data))
         for item in data:
-            a1 = item["range"].split("!")[1]
-            first = a1.split(":")[0]
-            number = int(first[1:])
-            while len(self.inventory) < number:
-                self.inventory.append([""] * im.MOVEMENT_ROW_WIDTH)
-            self.inventory[number - 1] = list(item["values"][0])
+            tab, a1 = item["range"].split("!")
+            tab = tab.strip("'")
+            head = a1.split(":")[0]
+            col = ord(head[0]) - 65
+            number = int(head[1:])
+            if tab == im.INVENTORY_TAB:
+                while len(self.inventory) < number:
+                    self.inventory.append([""] * im.MOVEMENT_ROW_WIDTH)
+                self.inventory[number - 1] = list(item["values"][0])
+            elif tab == im.QR_TAB:
+                self._set_cell(self.qr, number, col, item["values"][0][0])
+            elif tab == im.CONTRIBUTORS_TAB:
+                self._set_cell(self.contributors, number, col, item["values"][0][0])
+            else:
+                raise AssertionError(f"unexpected write to {tab}")
         return {}
 
     def cells(self):
@@ -1320,3 +1346,81 @@ def test_handle_leaves_the_qr_tab_alone_when_no_qr_code_is_named(fake):
 def test_lookup_qr_returns_none_for_a_missing_or_blank_code(fake):
     assert im.lookup_qr(None) is None
     assert im.lookup_qr("   ") is None
+
+
+# --- B2: the recipient + QR-manager side effects of a booked movement -------
+
+
+def test_side_effects_add_the_unknown_recipient_and_set_the_qr_manager(fake):
+    """GAS L1128-1150: addNewRecipient + updateAgroverseQrManagerName."""
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    plan = im.handle(ctx())
+    assert plan.outcome == "recorded"
+    assert fake.contributors[4][im.CONTRIBUTORS_NAME_COL] == "Gary Teh"  # row 5
+    assert fake.qr[1][im.QR_MANAGER_COL] == "Gary Teh"  # row 2, col U
+    assert all(sid == im.MAIN_LEDGER_ID for sid, _ in fake.updates[1:])
+
+
+def test_side_effects_do_not_duplicate_an_existing_recipient(fake):
+    """recipientExists(): the name is there, so only the QR manager is written."""
+    fake.contributors = [["Name"], [""], [""], [""], ["Someone"], ["Gary Teh"]]
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    plan = im.handle(ctx())
+    assert [d["range"] for d in plan.side_effects] == ["'Agroverse QR codes'!U2"]
+    assert fake.contributors[4] == ["Someone"]
+
+
+def test_side_effects_are_skipped_when_no_recipient_is_named(fake):
+    """A blank Recipient Name writes nothing at all."""
+    message = MESSAGE.replace("- Recipient Name: Gary Teh", "- Recipient Name:")
+    im.claim(IntakeMeta(text=message, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    fake.chat[0] = chat_row(contribution=message)
+    plan = im.handle(ctx(text=message))
+    assert plan.outcome == "recorded"
+    assert plan.side_effects == []
+
+
+def test_side_effect_writes_are_planned_but_not_made_on_a_dry_run(fake):
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    plan = im.handle(ctx(dry_run=True))
+    assert [d["range"] for d in plan.side_effects] == [
+        "'Contributors contact information'!A5",
+        "'Agroverse QR codes'!U2",
+    ]
+    assert fake.updates == []
+
+
+def test_a_failed_side_effect_is_logged_and_the_movement_still_stands(fake, monkeypatch, caplog):
+    """The booking is already recorded -- raising would release a real row."""
+    real = fake.batch_update
+
+    def boom(sid, data):
+        if sid == im.MAIN_LEDGER_ID:
+            raise RuntimeError("no permission")
+        return real(sid, data)
+
+    monkeypatch.setattr(fake, "batch_update", boom)
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    with caplog.at_level("WARNING"):
+        plan = im.handle(ctx())
+    assert plan.outcome == "recorded"
+    assert "side effects failed: no permission" in caplog.text
+
+
+def test_plan_recipient_add_fills_the_first_gap():
+    """addNewRecipient writes into a gap, not past the end of the tab."""
+    column = [["Name"], [""], [""], [""], ["A"], ["B"], [""], ["D"]]
+    assert im.plan_recipient_add("Gary Teh", column).row == 7
+
+
+def test_plan_recipient_add_appends_when_the_tab_is_full():
+    column = [["Name"], [""], [""], [""], ["A"], ["B"]]
+    assert im.plan_recipient_add("Gary Teh", column).row == 7
+
+
+def test_plan_recipient_add_ignores_case_and_blanks():
+    column = [["Name"], [""], [""], [""], ["gary teh"]]
+    add = im.plan_recipient_add("  Gary Teh  ", column)
+    assert add.exists is True and add.row is None
+    blank = im.plan_recipient_add("   ", column)
+    assert blank.name == "" and blank.exists is False and blank.row is None
