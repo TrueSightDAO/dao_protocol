@@ -67,6 +67,20 @@ class IntakeMeta:
 
 
 @dataclass(frozen=True)
+class Submitter:
+    """Who signed this submission, as Edgar VERIFIED it (KAN-311).
+
+    Built by the submit route from the signature it checked against an ACTIVE
+    Contributors Digital Signatures row -- never from anything in the message
+    text. ``is_governor`` is the Governors-tab lookup on that verified name.
+    """
+
+    name: str
+    email: str
+    is_governor: bool = False
+
+
+@dataclass(frozen=True)
 class NativeContext:
     """The single argument every native handler receives.
 
@@ -80,6 +94,7 @@ class NativeContext:
     mode: str
     dry_run: bool
     intake: IntakeMeta | None = None
+    submitter: Submitter | None = None
 
 
 @dataclass(frozen=True)

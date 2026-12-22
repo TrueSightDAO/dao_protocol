@@ -32,7 +32,7 @@ from ..sheets import contributors_digital_signatures as sigs
 from ..sheets import qr_codes as qr_codes_sheet
 from ..native import intake as native_intake
 from ..native import locks as native_locks
-from ..native.base import IntakeMeta
+from ..native.base import IntakeMeta, Submitter
 from ..sheets import telegram_raw_log
 from ..sheets import base as sheets_base
 
@@ -124,6 +124,41 @@ def _is_sentinel(contributor_name: str) -> bool:
     except Exception:
         pass
     return False
+
+
+def _resolve_submitter(verification_result: dict | None) -> Submitter | None:
+    """The signature-VERIFIED signer of this submission (KAN-311), or None.
+
+    Only an ACTIVE Contributors Digital Signatures row counts -- a VERIFYING key has
+    not proven control of its email yet, so it carries no authority. Native flows use
+    this, never a name or email typed into the message, for authority checks.
+    """
+    if not verification_result or not verification_result.get("success"):
+        return None
+    pk = verification_result.get("public_key", "")
+    if not pk:
+        return None
+    try:
+        entry = sigs.find_by_public_key(pk)
+    except Exception:
+        logger.warning("submit: could not resolve the verified signer", exc_info=True)
+        return None
+    if not entry or str(entry.get("status") or "").upper() != "ACTIVE":
+        return None
+    name = str(entry.get("name") or "").strip()
+    return Submitter(
+        name=name,
+        email=str(entry.get("email") or "").strip().lower(),
+        is_governor=_is_governor(name),
+    )
+
+
+def _dispatch_verified(text: str, verification_result: dict | None, kwargs: dict) -> None:
+    """Background task: attach the verified signer (KAN-311), then dispatch."""
+    submitter = _resolve_submitter(verification_result)
+    if submitter is not None:
+        kwargs = {**kwargs, "submitter": submitter}
+    dispatch.dispatch_event(text, **kwargs)
 
 
 def _resolve_governor_authority(verification_result: dict | None) -> str:
@@ -807,10 +842,12 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
 
     # --- dispatch immediate processing in background ---
     if signature_verification == "success":
+        dispatch_kwargs: dict = {}
         if intake_meta is not None:
-            background.add_task(dispatch.dispatch_event, text, intake=intake_meta, claimed=claimed)
-        else:
-            background.add_task(dispatch.dispatch_event, text)
+            dispatch_kwargs.update(intake=intake_meta, claimed=claimed)
+        # The signer is resolved in the background task, not here, so the two extra
+        # sheet reads never delay the DApp's response.
+        background.add_task(_dispatch_verified, text, verification_result, dispatch_kwargs)
 
     return JSONResponse({
         "status": "ok",
