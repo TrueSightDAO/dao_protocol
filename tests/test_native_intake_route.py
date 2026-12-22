@@ -197,3 +197,20 @@ def test_intake_marker_resolves_from_the_registry():
         native_intake.intake_marker(("qr_code_update", "plot_financing"))
         == "PROCESSED:PLOT_FINANCING_EVENT"
     )
+
+
+def test_a_declined_claim_is_skipped_without_a_report(monkeypatch):
+    from truesight_dao_client.server.native import base as native_base
+
+    reported: list = []
+    spec = native_base.FlowSpec(
+        name="declines",
+        event_tags=("[X]",),
+        spreadsheet_id="s",
+        claim=lambda meta: (_ for _ in ()).throw(native_base.NotApplicable("mention only")),
+    )
+    monkeypatch.setattr(native_intake, "flows_to_claim", lambda text: [spec])
+    monkeypatch.setattr(native_intake, "report", lambda exc, name: reported.append(name))
+    meta = native_base.IntakeMeta(text="[X]", update_id="u", message_id="m")
+    assert native_intake.claim(meta) == ()
+    assert reported == []
