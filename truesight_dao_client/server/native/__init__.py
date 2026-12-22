@@ -25,6 +25,7 @@ from . import sales_managed_ledger  # noqa: E402,F401  KAN-291
 from . import payout_registration  # noqa: E402,F401  KAN-286
 from . import plot_financing  # noqa: E402,F401  KAN-288
 from . import payout_event  # noqa: E402,F401  KAN-287
+from . import repackaging_settlement  # noqa: E402,F401  KAN-303
 
 __all__ = [
     "REGISTRY",

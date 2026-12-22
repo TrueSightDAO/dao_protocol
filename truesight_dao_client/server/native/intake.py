@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 
-from .base import REGISTRY, FlowSpec, IntakeMeta, flows_for_tags
+from .base import REGISTRY, FlowSpec, IntakeMeta, NotApplicable, flows_for_tags
 from .runner import MODE_ON, report, resolve_mode
 
 logger = logging.getLogger("dao_protocol.native.intake")
@@ -47,6 +47,10 @@ def claim(meta: IntakeMeta) -> tuple[str, ...]:
     for spec in flows_to_claim(meta.text):
         try:
             spec.claim(meta)
+        except NotApplicable as why:
+            # Not this flow's event (e.g. the tag is only mentioned): no claim, no alarm.
+            logger.info("native: %s declined the claim -- %s", spec.name, why)
+            continue
         except Exception as exc:
             report(exc, spec.name)
             logger.warning("native: claim failed for %s -- Apps Script keeps this event", spec.name)
