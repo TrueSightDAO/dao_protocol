@@ -107,9 +107,34 @@ CONTRIBUTORS_TAB = "Contributors contact information"
 CONTRIBUTORS_ROWS = [["Contributors"], [], [], ["Gary Teh"], ["Kirsten"]]
 
 
-def _tabs(audit=None, offchain=None, currencies=None, contributors=None):
+CHAT_HEADER = ["update_id", "date", "chat", "message", "sender", "user", "text"]
+CONTRIB_ROW_TEXT = (
+    "[CONTRIBUTION EVENT]\n"
+    "- Type: Time (USD)\n"
+    "- Contributor(s): Gary Teh\n"
+    "- Amount: 550 USD\n"
+    "--------\n"
+    "signed body"
+)
+RECEIPT_ROW_TEXT = (
+    "[ASSET RECEIPT EVENT]\n"
+    "- Currency: Fresh Asset\n"
+    "- Amount: 100 pouches\n"
+    "- Description: 100 pouches, landed cost 9.99 USD per pouch\n"
+    "- Fund Handler: Gary Teh\n"
+    "--------\n"
+    "signed body"
+)
+
+
+def _chat_row(update_id, text):
+    return [update_id, "2026-12-21", "chat", "msg", "sender", "user", text]
+
+
+def _tabs(audit=None, offchain=None, currencies=None, contributors=None, chat_logs=None):
     return {
         (OPS, ar.AUDIT_TAB): audit if audit is not None else [list(ar.AUDIT_HEADERS)],
+        (OPS, ar.CHAT_LOGS_TAB): (chat_logs if chat_logs is not None else [list(CHAT_HEADER)]),
         (MAIN, ar.OFFCHAIN_TAB): offchain if offchain is not None else [OFFCHAIN_HEADERS],
         (MAIN, CONTRIBUTORS_TAB): (
             contributors if contributors is not None else [list(r) for r in CONTRIBUTORS_ROWS]
@@ -184,6 +209,16 @@ class _Service:
 
     def spreadsheets(self):
         return _Spreadsheets(self.calls, self.resp)
+
+
+def _with_tabs(monkeypatch, **kwargs):
+    """Re-install the fake with different tabs (chat logs, currencies, ...)."""
+    fs = FakeSheets(_tabs(**kwargs))
+    monkeypatch.setattr(ar.sheets, "get_values", fs.get_values)
+    monkeypatch.setattr(ar.sheets, "append_row_raw", fs.append_row_raw)
+    monkeypatch.setattr(ar.sheets, "batch_update", fs.batch_update)
+    FAKE.s = fs
+    return fs
 
 
 RECEIPT = """[ASSET RECEIPT EVENT]
@@ -643,3 +678,152 @@ def test_parse_ignores_an_unrecognised_label_line():
     )
     assert event.currency == "Cacao Beans"
     assert event.fund_handler == "Gary Teh"
+
+
+# ------------------------------- B3: the paired [CONTRIBUTION EVENT] unit cost
+def test_parse_contribution_fields_reads_the_contributor_and_usd_amount():
+    fields = ar.parse_contribution_fields(CONTRIB_ROW_TEXT)
+    assert fields["contributor"] == "Gary Teh"
+    assert fields["amount"] == "550"
+
+
+def test_parse_contribution_fields_aborts_on_a_non_usd_type():
+    """Only a USD-typed contribution pairs: the Type line stops the parse outright."""
+    text = "[CONTRIBUTION EVENT]\n- Type: Time (Minutes)\n- Contributor(s): Gary Teh\n"
+    fields = ar.parse_contribution_fields(text)
+    assert fields == {"contributor": None, "amount": None}
+
+
+def test_parse_contribution_fields_keeps_an_amount_with_no_digits_verbatim():
+    text = "[CONTRIBUTION EVENT]\n- Contributor(s): Gary Teh\n- Amount: TBD\n"
+    assert ar.parse_contribution_fields(text)["amount"] == "TBD"
+
+
+def test_parse_contribution_fields_ignores_unlabelled_lines():
+    text = "[CONTRIBUTION EVENT]\nnot a field\n- Contributor(s): Gary Teh\n- Amount: 5"
+    fields = ar.parse_contribution_fields(text)
+    assert fields == {"contributor": "Gary Teh", "amount": "5"}
+
+
+def test_usd_amount_variants():
+    assert ar._usd_amount("550") == 550.0
+    assert ar._usd_amount("-550") == 550.0  # Math.abs
+    assert ar._usd_amount("") is None
+    assert ar._usd_amount(None) is None
+    assert ar._usd_amount(".") is None  # the regex matches, float() refuses
+
+
+def test_event_row_index_skips_the_header_and_needs_an_update_id():
+    rows = [CHAT_HEADER, _chat_row("Edgar_p0", "x"), _chat_row("Edgar_p1", "y")]
+    assert ar._event_row_index(rows, "Edgar_p1") == 2
+    assert ar._event_row_index(rows, "update_id") is None  # the header is not a row
+    assert ar._event_row_index(rows, "Edgar_nope") is None
+    assert ar._event_row_index(rows, "") is None
+
+
+def test_paired_contribution_gives_usd_over_quantity(monkeypatch):
+    logs = [
+        CHAT_HEADER,
+        _chat_row("Edgar_c1", CONTRIB_ROW_TEXT),
+        _chat_row("Edgar_r1", RECEIPT_ROW_TEXT),
+    ]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "Gary Teh", 100) == 5.5
+
+
+def test_paired_contribution_scans_backwards_and_takes_the_nearest_match(monkeypatch):
+    nearer = CONTRIB_ROW_TEXT.replace("550", "300")
+    logs = [
+        CHAT_HEADER,
+        _chat_row("Edgar_c0", CONTRIB_ROW_TEXT),
+        _chat_row("Edgar_c1", nearer),
+        _chat_row("Edgar_r1", RECEIPT_ROW_TEXT),
+    ]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "Gary Teh", 100) == 3.0
+
+
+def test_paired_contribution_skips_other_handlers_and_other_tags(monkeypatch):
+    other = CONTRIB_ROW_TEXT.replace("Gary Teh", "Kirsten")
+    not_a_contribution = "[SALES EVENT]\n- Contributor(s): Gary Teh\n- Amount: 550 USD\n"
+    logs = [
+        CHAT_HEADER,
+        _chat_row("Edgar_c0", CONTRIB_ROW_TEXT),
+        _chat_row("Edgar_c1", not_a_contribution),
+        _chat_row("Edgar_c2", other),
+        _chat_row("Edgar_r1", RECEIPT_ROW_TEXT),
+    ]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    # the Kirsten row and the SALES row are skipped; the earlier Gary row still wins
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "Gary Teh", 100) == 5.5
+
+
+def test_paired_contribution_skips_rows_with_no_usable_amount(monkeypatch):
+    tbd = CONTRIB_ROW_TEXT.replace("550", "TBD")
+    zero = CONTRIB_ROW_TEXT.replace("550", "0")
+    logs = [
+        CHAT_HEADER,
+        _chat_row("Edgar_c0", CONTRIB_ROW_TEXT.replace("550", "200")),
+        _chat_row("Edgar_c1", tbd),
+        _chat_row("Edgar_c2", zero),
+        _chat_row("Edgar_r1", RECEIPT_ROW_TEXT),
+    ]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "Gary Teh", 100) == 2.0
+
+
+def test_paired_contribution_returns_none_when_nothing_pairs(monkeypatch):
+    logs = [CHAT_HEADER, _chat_row("Edgar_r1", RECEIPT_ROW_TEXT)]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "Gary Teh", 100) is None
+    # no handler / no quantity / unknown row: all short-circuit to None
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "", 100) is None
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "Gary Teh", 0) is None
+    assert ar.find_paired_contribution_unit_cost("Edgar_unknown", "Gary Teh", 100) is None
+    assert ar.find_paired_contribution_unit_cost("", "Gary Teh", 100) is None
+
+
+def test_paired_contribution_ignores_a_row_that_is_itself_the_first_data_row(monkeypatch):
+    """range(start - 1, 0, -1) stops before the header -- nothing precedes row 2."""
+    logs = [CHAT_HEADER, _chat_row("Edgar_r1", RECEIPT_ROW_TEXT)]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    assert ar.find_paired_contribution_unit_cost("Edgar_r1", "Gary Teh", 100) is None
+
+
+def test_unit_cost_for_prefers_the_pair_then_the_landed_cost_then_the_amount(monkeypatch):
+    logs = [
+        CHAT_HEADER,
+        _chat_row("Edgar_c1", CONTRIB_ROW_TEXT),
+        _chat_row("Edgar_r1", RECEIPT_ROW_TEXT),
+    ]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    event = ar.parse(RECEIPT_ROW_TEXT)
+    assert ar.unit_cost_for("Edgar_r1", event, 100) == 5.5
+    # no pair -> the description's landed cost (9.99), as GAS falls back
+    assert ar.unit_cost_for("Edgar_c1", event, 100) == 9.99
+    # no pair and no landed cost -> the raw amount
+    bare = ar.parse("[ASSET RECEIPT EVENT]\n- Currency: X\n- Amount: 100\n- Fund Handler: Gary Teh")
+    assert ar.unit_cost_for("Edgar_c1", bare, 100) == 100
+
+
+def test_build_plan_writes_the_paired_unit_cost_into_the_currencies_row(monkeypatch):
+    logs = [
+        CHAT_HEADER,
+        _chat_row("Edgar_c1", CONTRIB_ROW_TEXT),
+        _chat_row("Edgar_r1", RECEIPT_ROW_TEXT),
+    ]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    event = ar.parse(RECEIPT_ROW_TEXT)
+    plan = ar.build_plan(event, "Edgar_r1", "2026-12-21T00:00:00Z")
+    assert plan.outcome == "OK"
+    assert plan.unit_cost == 5.5  # NOT the 9.99 landed cost in the description
+    assert plan.currency_rate_row == ["Fresh Asset", 5.5]
+
+
+def test_build_plan_falls_back_to_the_landed_cost_when_no_contribution_pairs(monkeypatch):
+    logs = [CHAT_HEADER, _chat_row("Edgar_r1", RECEIPT_ROW_TEXT)]
+    _with_tabs(monkeypatch, chat_logs=logs)
+    event = ar.parse(RECEIPT_ROW_TEXT)
+    plan = ar.build_plan(event, "Edgar_r1", "2026-12-21T00:00:00Z")
+    assert plan.unit_cost == 9.99
+    assert plan.currency_rate_row == ["Fresh Asset", 9.99]

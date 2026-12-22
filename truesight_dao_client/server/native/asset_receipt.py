@@ -27,10 +27,8 @@ reject a value; where strict is unset -- the live state of the main ledger's
 value is only logged as a warning. A strict rule that would reject the row
 refuses the whole event with a 'REFUSED: ...' audit row and no ledger leg.
 
-PARITY GAPS deliberately NOT ported in this PR (all three are read-side extras
-that cannot be derived from the submission text alone):
-  * ``findPairedContributionUnitCost_`` -- unit cost falls back to the landed
-    cost in the description, then to the raw amount (Code.gs:~160-170);
+PARITY GAPS deliberately NOT ported in this PR (both are writes the receipt text
+cannot derive on its own):
   * ``fillEmptyCurrencyCells_`` -- col D/E fill-through on an existing
     Currencies row;
   * ``sortCurrencies_`` -- the GAS cron re-sorts the Currencies tab; a native
@@ -176,6 +174,103 @@ def is_test_currency(name: str) -> bool:
 def parse_landed_cost_from_description(text: str) -> float | None:
     match = LANDED_COST_RE.search(str(text or ""))
     return float(match.group(1)) if match else None
+
+
+CONTRIBUTION_TAG = "[CONTRIBUTION EVENT]"
+
+
+def parse_contribution_fields(text: str) -> dict[str, str | None]:
+    """Minimal [CONTRIBUTION EVENT] parse -- Code.gs ``parseContributionFields_``.
+
+    Only a USD-typed contribution pairs with an asset receipt. Edgar renders the field
+    as "Contributor(s):", so the parenthesised label is normalised to 'contributors'
+    before matching -- otherwise the lookup never fires against live log rows.
+    """
+    contributor: str | None = None
+    amount: str | None = None
+    for line in str(text or "").split("--------")[0].split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        match = LABEL_RE.match(line)
+        if not match:
+            continue
+        label = match.group(1).strip().lower().replace("(", "").replace(")", "")
+        value = match.group(2).strip()
+        if label == "type" and "usd" not in value.lower():
+            return {"contributor": contributor, "amount": amount}
+        if label == "contributors":
+            contributor = value
+        elif label == "amount":
+            found = _AMOUNT_RE.search(value)
+            amount = found.group(0) if found else value
+    return {"contributor": contributor, "amount": amount}
+
+
+def _usd_amount(raw: object) -> float | None:
+    """``Math.abs(parseFloat(...))`` over the extracted number, or None when unusable."""
+    found = _AMOUNT_RE.search(str(raw or ""))
+    if not found:
+        return None
+    try:
+        return abs(float(found.group(0)))
+    except ValueError:
+        return None
+
+
+def _chat_log_rows() -> list:
+    return sheets.get_values(OPS_SHEET_ID, f"{_q(CHAT_LOGS_TAB)}!A:G") or []
+
+
+def _event_row_index(rows: list, update_id: str) -> int | None:
+    """0-based index of this submission's Telegram Chat Logs row (row 2 onward)."""
+    want = str(update_id or "").strip()
+    if not want:
+        return None
+    for i, row in enumerate(rows):
+        if i and _cell(row, 0) == want:
+            return i
+    return None
+
+
+def find_paired_contribution_unit_cost(
+    update_id: str, fund_handler: str, quantity: float
+) -> float | None:
+    """Code.gs ``findPairedContributionUnitCost_`` (:340-352).
+
+    Scan the Telegram Chat Logs rows BEFORE this event's row, backwards, for the nearest
+    [CONTRIBUTION EVENT] whose Contributor matches the fund handler. The contribution
+    carries the total USD spent, so unit cost = |USD| / quantity. None when nothing
+    pairs -- the caller then falls back to the landed cost, then the raw amount.
+    """
+    if not fund_handler or not quantity or quantity <= 0:
+        return None
+    rows = _chat_log_rows()
+    start = _event_row_index(rows, update_id)
+    if start is None:
+        return None
+    handler = str(fund_handler).casefold()
+    for j in range(start - 1, 0, -1):
+        text = _cell(rows[j], 6)
+        if CONTRIBUTION_TAG not in text:
+            continue
+        fields = parse_contribution_fields(text)
+        if handler not in str(fields.get("contributor") or "").casefold():
+            continue
+        usd = _usd_amount(fields.get("amount"))
+        if usd is None or usd <= 0:
+            continue
+        return usd / quantity
+    return None
+
+
+def unit_cost_for(update_id: str, event: Event, quantity: float) -> float:
+    """Code.gs:164-171 -- the paired contribution first, then the landed cost embedded in
+    the description, then the raw amount."""
+    paired = find_paired_contribution_unit_cost(update_id, event.fund_handler, quantity)
+    if paired:
+        return paired
+    return parse_landed_cost_from_description(event.description) or quantity
 
 
 def _audit_rows() -> list:
@@ -389,7 +484,7 @@ def build_plan(event: Event, update_id: str, now: str, rules: dict | None = None
         plan.refused.extend(refusals)
         plan.audit_row = _audit(plan, now, "REFUSED: " + plan.reason)
         return plan
-    plan.unit_cost = parse_landed_cost_from_description(event.description) or quantity
+    plan.unit_cost = unit_cost_for(update_id, event, quantity)
     if is_test_currency(event.currency):
         plan.notes.append(
             f"QA GUARD: skipped Currencies rate row for test currency {event.currency!r}"
