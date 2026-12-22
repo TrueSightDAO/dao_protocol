@@ -310,6 +310,42 @@ def _offchain(reason: str) -> LedgerResolution:
     return LedgerResolution(ledger_name=OFFCHAIN_NAME, ledger_url=OFFCHAIN_URL, reason=reason)
 
 
+QR_TAB = "Agroverse QR codes"
+QR_CODE_COL = 0  # A
+QR_LEDGER_COL = 2  # C  -- the ledger shortcut
+QR_CURRENCY_COL = 8  # I  -- Currency / Inventory Type
+
+
+@dataclass
+class QrRecord:
+    """What ``lookupQRCode()`` returns for one QR code (L490-518)."""
+
+    qr_code: str = ""
+    currency: str = ""
+    ledger_shortcut: str = ""
+
+
+def lookup_qr(qr_code: str | None) -> QrRecord | None:
+    """One QR code's currency + ledger shortcut, or ``None`` when unknown.
+
+    Port of ``lookupQRCode`` (process_movement_telegram_logs.js L490-518): the
+    same QA/currency/ledger columns, the same header skip (the script starts at
+    row 1, so reading from A2 is the same window).
+    """
+    wanted = str(qr_code or "").strip()
+    if not wanted:
+        return None
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(QR_TAB)}!A2:AB") or []
+    for row in rows:
+        if _cell(row, QR_CODE_COL).strip() == wanted:
+            return QrRecord(
+                qr_code=wanted,
+                currency=_cell(row, QR_CURRENCY_COL).strip(),
+                ledger_shortcut=_cell(row, QR_LEDGER_COL).strip(),
+            )
+    return None
+
+
 def ledger_catalog() -> list[list]:
     """The getLedgerConfigsFromWix() stand-in: Shipment Ledger Listing (name, resolved URL)."""
     rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(SHIPMENT_TAB)}!A2:AB") or []
@@ -600,7 +636,25 @@ def handle(ctx: NativeContext) -> Plan:
     allowed, auth_reason = authorize(chat_row, contribution, report.manager_name)
     if not allowed:
         raise InventoryMovementSkip(f"unauthorized: {auth_reason}")
-    ledger = resolve_ledger(report.currency, ledger_catalog(), report.ledger_prefix)
+    # B3 -- a named QR code overrides the typed Inventory Item and routes the
+    # ledger through its own ledger_shortcut (GAS L726-753). An unknown QR is
+    # REFUSED here; the script only Logger.log's a warning and falls back to the
+    # typed item, which would book a real movement against an inventory item
+    # nobody can point at a physical bag for.
+    qr_ledger_shortcut = ""
+    if report.qr_code:
+        qr = lookup_qr(report.qr_code)
+        if qr is None:
+            raise InventoryMovementSkip(f"unknown QR code: {report.qr_code}")
+        qr_ledger_shortcut = qr.ledger_shortcut
+        # Re-parse with the QR's currency so ``currency`` and ``original_currency``
+        # come from the bag, not the free-text item. The second parse cannot
+        # error: currency is either the same typed item or the QR's own non-empty
+        # currency, and quantity is unchanged.
+        report = parse(contribution, qr_currency=qr.currency or None)
+    ledger = resolve_ledger(
+        report.currency, ledger_catalog(), qr_ledger_shortcut or report.ledger_prefix
+    )
     if ledger.error:
         raise InventoryMovementSkip(f"routing guard: {ledger.error}")
     movement_row_number = _movement_row_for(ctx.intake.update_id)

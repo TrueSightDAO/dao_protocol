@@ -87,13 +87,28 @@ def shipment_rows():
     ]
 
 
+def qr_row(code="2024OSCAR_20260121_12", currency="", shortcut=""):
+    """One ``Agroverse QR codes`` row: A=code, C=ledger shortcut, I=currency.
+
+    The default carries an EMPTY currency and an empty shortcut so the tab is
+    transparent to every pre-B3 test: ``lookup_qr`` finds the row, then
+    ``qr.currency or None`` falls back to the typed Inventory Item.
+    """
+    row = [""] * 9
+    row[im.QR_CODE_COL] = code
+    row[im.QR_LEDGER_COL] = shortcut
+    row[im.QR_CURRENCY_COL] = currency
+    return row
+
+
 class FakeSheets:
     """In-memory stand-in for sheets.base with the calls the flow uses."""
 
-    def __init__(self, inventory=None, chat=None, shipment=None):
+    def __init__(self, inventory=None, chat=None, shipment=None, qr=None):
         self.inventory = [list(INVENTORY_HEADERS)] + list(inventory or [])
         self.chat = list(chat if chat is not None else [chat_row()])
         self.shipment = [list(row) for row in shipment] if shipment is not None else shipment_rows()
+        self.qr = [list(row) for row in (qr if qr is not None else [qr_row()])]
         self.appends: list = []
         self.updates: list = []
 
@@ -102,6 +117,8 @@ class FakeSheets:
     def get_values(self, sid, rng):
         if sid == im.MAIN_LEDGER_ID and "Shipment Ledger Listing" in rng:
             return self.shipment
+        if sid == im.MAIN_LEDGER_ID and im.QR_TAB in rng:
+            return [list(row) for row in self.qr]
         assert sid == im.OPS_SHEET_ID, sid
         if "Inventory Movement" in rng:
             if rng.endswith("!A1:N"):
@@ -1264,3 +1281,42 @@ def test_authorize_refuses_another_members_inventory(monkeypatch):
     allowed_own, reason_own = auth_ctx(signed(MGR_KEY), manager="Paloma Ruiz")
     assert allowed_own is True
     assert reason_own == "Paloma Ruiz signed as the warehouse manager"
+
+
+# --- B3: the QR code's currency + ledger shortcut drive the booking -----------
+
+
+def test_handle_routes_the_ledger_through_the_qr_codes_own_ledger_shortcut(fake):
+    """GAS L726-753: the QR row's col C shortcut picks the ledger."""
+    fake.qr = [qr_row(currency="Ceremonial Cacao", shortcut="AGL13")]
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    plan = im.handle(ctx())
+    assert plan.outcome == "recorded"
+    assert fake.inventory[1][11] == "AGL13" and fake.inventory[1][12] == AGL13_URL
+
+
+def test_handle_skips_an_unknown_qr_code(fake):
+    """Refused, not a Logger.log warning -- nobody can point at a physical bag."""
+    fake.qr = [qr_row(code="2025SOMEONEELSE_20260101_1")]
+    im.claim(IntakeMeta(text=MESSAGE, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    appends_before = len(fake.appends)  # claim() appends the stub; it is not the booking
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert "unknown QR code: 2024OSCAR_20260121_12" in str(exc.value)
+    assert len(fake.appends) == appends_before  # nothing was booked
+    assert fake.updates == []  # and the claim row was left alone
+
+
+def test_handle_leaves_the_qr_tab_alone_when_no_qr_code_is_named(fake):
+    """No QR line -> lookup_qr is never called (an empty tab must not matter)."""
+    message = "\n".join(line for line in MESSAGE.split("\n") if not line.startswith("- QR Code:"))
+    im.claim(IntakeMeta(text=message, update_id=UPDATE_ID, message_id=MESSAGE_ID))
+    fake.chat[0] = chat_row(contribution=message)
+    fake.qr = []
+    plan = im.handle(ctx())
+    assert plan.outcome == "recorded"
+
+
+def test_lookup_qr_returns_none_for_a_missing_or_blank_code(fake):
+    assert im.lookup_qr(None) is None
+    assert im.lookup_qr("   ") is None
