@@ -12,8 +12,11 @@ ROW NUMBER, not an update id: :func:`claim` predicts the row the intake append w
 on (verified empty first -- a guess is never allowed to point at a real event) and
 :func:`_complete_tracking` rewrites col A from the row resolved via the message id.
 
-Not ported yet: the owner "your tree was planted" email, and the immediate
-``tree-index-rebuild`` repository_dispatch fired by the reject path.
+On a tree link the "your tree has been planted" email goes to the QR owner (col L, the Apps
+Script behaviour) and, separately, to the tree guardian (col AJ) when one is on file; col AB is
+stamped when either is sent (:func:`_send_notifications`).
+
+Not ported yet: the immediate ``tree-index-rebuild`` repository_dispatch fired by the reject path.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from ..services import tree_planted_notification as tree_mail
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, register
 
@@ -62,7 +66,11 @@ TREE_PLANTING_DATE_COL = 13
 LATITUDE_COL = 14
 LONGITUDE_COL = 15
 PHOTO_COL = 17
+OWNER_EMAIL_COL = 11
+NOTIFICATION_SENT_COL = 27
 LINKED_PLOT_ID_COL = 28
+GUARDIAN_NAME_COL = 29
+GUARDIAN_EMAIL_COL = 35  # AJ: private, never published (KAN-251)
 
 SM_UPDATE_ID_COL = 0
 SM_MESSAGE_ID_COL = 3
@@ -445,6 +453,11 @@ class Plan:
     qr_ledger_id: str = ""
     refused: list[str] = field(default_factory=list)
     tracking: dict[str, object] = field(default_factory=dict)
+    planting: "tree_mail.Planting | None" = None
+    owner_email: str = ""
+    guardian_email: str = ""
+    guardian_name: str = ""
+    notified: dict[str, str] = field(default_factory=dict)
 
 
 def _refuse(plan: Plan, reason: str) -> Plan:
@@ -478,12 +491,15 @@ def build_plan(event: Event, now: str) -> Plan:
     if event.is_reject:
         return _build_reject(plan, event, operator)
 
-    qr_rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(QR_TAB)}!A:AC") or []
+    qr_rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(QR_TAB)}!A:AJ") or []
     qr_row = _qr_row(qr_rows, event.qr_code)
     if qr_row is None:
         return _refuse(plan, "QR code not found")
     plan.qr_row = qr_row
     row = qr_rows[qr_row - 1]
+    plan.owner_email = _cell(row, OWNER_EMAIL_COL)
+    plan.guardian_email = _cell(row, GUARDIAN_EMAIL_COL)
+    plan.guardian_name = _cell(row, GUARDIAN_NAME_COL)
     status = _cell(row, STATUS_COL_DEST).upper()
     if status not in ("SOLD", "TREE_PLANTING_FUNDS_TRANSFERRED"):
         return _refuse(
@@ -562,6 +578,13 @@ def _build_tree_link(
         f"{_col_letter(SM_LINKED_QR_COL)}{sunmint_row}": plan.qr_code,
         f"{_col_letter(SM_LINKED_AT_COL)}{sunmint_row}": plan.tracking[marker],
     }
+    plan.planting = tree_mail.Planting(
+        qr_code=plan.qr_code,
+        planting_date=_cell(row, SM_STATUS_DATE_COL),
+        latitude=_cell(row, SM_LATITUDE_COL),
+        longitude=_cell(row, SM_LONGITUDE_COL),
+        photo_url=_cell(row, SM_PHOTO_COL),
+    )
     farmer = farmer_for_sunmint_row(row) or operator
     customer = customer_contributor(operator, ledger_url, routes_to_main)
     plan.legs = compute_legs(customer, farmer, resolve_source(farmer), charge, routes_to_main)
@@ -795,9 +818,30 @@ def handle(ctx: NativeContext) -> Plan:
         )
     if ctx.intake is not None:
         _complete_tracking(ctx.intake, plan)
+    _send_notifications(plan)
     for refusal in plan.refused:
         logger.info("tree_planting_link: %s REFUSED -- %s", plan.qr_code, refusal)
     return plan
+
+
+def _send_notifications(plan: Plan) -> None:
+    """Email the owner and guardian after a committed tree link; stamp col AB on any send."""
+    if plan.planting is None or plan.qr_row is None:
+        return
+    plan.notified = tree_mail.notify(
+        plan.planting, plan.owner_email, plan.guardian_email, plan.guardian_name
+    )
+    if "sent" in plan.notified.values():
+        sheets.batch_update(
+            MAIN_LEDGER_ID,
+            [
+                {
+                    "range": f"{_q(QR_TAB)}!{_col_letter(NOTIFICATION_SENT_COL)}{plan.qr_row}",
+                    "values": [[_now_iso()]],
+                }
+            ],
+        )
+    logger.info("tree_planting_link: %s notifications %s", plan.qr_code, plan.notified)
 
 
 def dedupe_key(text: str) -> str:
