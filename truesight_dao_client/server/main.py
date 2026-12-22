@@ -25,6 +25,7 @@ from .. import __version__
 from .config import Settings, get_settings
 from .routes import (
     asset_verify,
+    dao_forms,
     dao,
     events_catalog,
     health,
@@ -133,6 +134,7 @@ def create_app() -> FastAPI:
     app.include_router(shipping.router, tags=["shipping"])
     app.include_router(asset_verify.router, tags=["asset_verify"])
     app.include_router(qr_codes.router, tags=["qr_codes"])
+    app.include_router(dao_forms.router, tags=["dao_forms"])
     app.include_router(dao.router, tags=["dao"])
     app.include_router(qr_code_check.router, tags=["qr_code_check"])
     app.include_router(shop_checkout.router, tags=["shop_checkout"])
