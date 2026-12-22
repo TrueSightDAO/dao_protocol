@@ -22,14 +22,13 @@ change columns, ``Processed By`` = :data:`PROCESSED_BY`), and RELEASED on failur
 from __future__ import annotations
 
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, register
+from .base import FlowSpec, IntakeMeta, NativeContext, Submitter, register
 
 logger = logging.getLogger("dao_protocol.native.qr_code_update")
 
@@ -72,46 +71,20 @@ def normalize_email(raw: object) -> str:
     return "" if raw is None else str(raw).strip().lower()
 
 
-def _parse_governor_emails(raw: str) -> frozenset[str]:
-    """Comma-separated governor roster -> a set of normalised emails (KAN-311)."""
-    out: set[str] = set()
-    for chunk in (raw or "").split(","):
-        email = chunk.strip().lower()
-        if email:
-            out.add(email)
-    return frozenset(out)
+def is_authorized_override_signer(submitter: object) -> bool:
+    """KAN-311: only a SIGNATURE-VERIFIED admin, service signer or governor may override.
 
-
-# Verified governors allowed to authorise an owner-guard override, beyond the
-# admin/service signers above. Configured by env (DAO_PROTOCOL_GOVERNOR_EMAILS)
-# rather than hard-coded, so adding a governor is config, not a code change.
-GOVERNOR_EMAILS: frozenset[str] = _parse_governor_emails(
-    os.environ.get("DAO_PROTOCOL_GOVERNOR_EMAILS", "")
-)
-
-_CTX_SIGNER_ATTRS = ("submitter_email", "verified_email", "contributor_email", "submitter")
-
-
-def _ctx_verified_signer(ctx: object) -> str | None:
-    """KAN-311: pull the signature-verified submitter email off the native context."""
-    for attr in _CTX_SIGNER_ATTRS:
-        value = getattr(ctx, attr, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
-
-
-def is_authorized_override_signer(verified_signer: object) -> bool:
-    """KAN-311: only a SIGNATURE-VERIFIED admin or governor may override the guard.
-
-    The ``- Guardian Override Signer:`` line in the message text is submitted by the
-    caller and is therefore attacker controlled: :func:`parse` keeps it for audit
+    ``submitter`` is the :class:`~.base.Submitter` the submit route resolved from the
+    signature it verified against an ACTIVE key. The ``- Guardian Override Signer:``
+    line in the message text is attacker controlled: :func:`parse` keeps it for audit
     only and it is NEVER consulted here.
     """
-    signer = normalize_email(verified_signer)
-    if not signer:
+    if not isinstance(submitter, Submitter):
         return False
-    return signer in GUARDIAN_OVERRIDE_SIGNERS or signer in GOVERNOR_EMAILS
+    if submitter.is_governor:
+        return True
+    return normalize_email(submitter.email) in GUARDIAN_OVERRIDE_SIGNERS
+
 
 VALID_STATUSES = (
     "SCHEDULED_FOR_MINTING",
@@ -145,7 +118,7 @@ class QrUpdate:
     buyer_name: str | None = None
     guardian_email: str | None = None
     override_signer: str | None = None  # AUDIT ONLY (parsed from text, never trusted)
-    verified_signer: str | None = None  # KAN-311: the signature-verified submitter
+    verified_signer: Submitter | None = None  # KAN-311: the signature-verified signer
     has_stripe_update: bool = False
     stripe_session_id: str = ""
     shipping_provider: str = ""
@@ -336,7 +309,7 @@ def _stripe_writes(update: QrUpdate) -> dict[str, object]:
 def build_plan(update: QrUpdate, now: datetime, verified_signer: object = None) -> Plan:
     """Read the QR row and decide every write. Raises when Apps Script would error.
 
-    KAN-311: ``verified_signer`` is the signature-verified submitter email, and it is
+    KAN-311: ``verified_signer`` is the signature-verified :class:`Submitter`, and it is
     the ONLY authority that can override an owner-gated cell. The text-parsed
     ``Guardian Override Signer`` line is recorded for audit and ignored.
     """
@@ -376,7 +349,8 @@ def build_plan(update: QrUpdate, now: datetime, verified_signer: object = None) 
         # Audit only (KAN-311). This line comes from the message text and cannot
         # authorise anything; keep it so text-vs-verified mismatches stay visible.
         plan.override_text_ignored = update.override_signer
-        if normalize_email(update.override_signer) != normalize_email(signer):
+        signer_email = signer.email if isinstance(signer, Submitter) else ""
+        if normalize_email(update.override_signer) != normalize_email(signer_email):
             logger.warning(
                 "qr_code_update: ignoring text Guardian Override Signer %r; verified signer is %r",
                 update.override_signer,
@@ -502,7 +476,7 @@ def handle(ctx: NativeContext) -> Plan:
     update = parse(ctx.text)
     # KAN-311: thread the SIGNATURE-VERIFIED submitter email into the plan. The
     # '- Guardian Override Signer:' line in ctx.text is never the authority.
-    update.verified_signer = _ctx_verified_signer(ctx)
+    update.verified_signer = ctx.submitter
     plan = build_plan(update, datetime.now(timezone.utc))
     if ctx.dry_run:
         return plan

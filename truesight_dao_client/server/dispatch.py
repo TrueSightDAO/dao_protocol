@@ -387,7 +387,7 @@ def _natively_handled(results) -> set[str]:
     return handled
 
 
-def dispatch_event(text: str, intake=None, claimed: tuple = ()) -> None:
+def dispatch_event(text: str, intake=None, claimed: tuple = (), submitter=None) -> None:
     text = text or ""
     # KAN-281 unit 2: give a natively-ported flow first refusal on this event.
     # `run_for_event` returns an empty list when the flow registry is empty or
@@ -398,10 +398,14 @@ def dispatch_event(text: str, intake=None, claimed: tuple = ()) -> None:
     # are then skipped below; a failed or deferred flow leaves them firing.
     handled: set[str] = set()
     try:
-        if intake is None:
-            results = run_for_event(text)
-        else:
-            results = run_for_event(text, intake=intake, claimed=tuple(claimed))
+        kwargs: dict = {}
+        if intake is not None:
+            kwargs.update(intake=intake, claimed=tuple(claimed))
+        if submitter is not None:
+            # KAN-311: the signature-VERIFIED signer, for flows whose authority
+            # checks must never trust a name or email typed into the message.
+            kwargs["submitter"] = submitter
+        results = run_for_event(text, **kwargs)
         handled = _natively_handled(results)
     except Exception:
         # The runner swallows its own failures (and reports them); this is the

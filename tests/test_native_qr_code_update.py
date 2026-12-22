@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import pytest
 
 from truesight_dao_client.server.native import base, qr_code_update as qr
-from truesight_dao_client.server.native.base import IntakeMeta, NativeContext
+from truesight_dao_client.server.native.base import IntakeMeta, NativeContext, Submitter
 
 QR_HEADERS = [""] * 36
 for _i, _h in {
@@ -253,6 +253,10 @@ def test_dedupe_key_is_the_qr_code():
 
 
 # --- guardian guard: the eight self-check cases from testGuardianWriteGuard_ ---
+# KAN-311: the signer is the VERIFIED Submitter, not the email typed in the text.
+_ADMIN = Submitter("TrueSight Admin", "ADMIN@truesight.me")
+_SOPHIA = Submitter("Sophia Truesight", "sophia@truesight.me")
+_ATTACKER = Submitter("Attacker", "attacker@evil.com")
 
 
 @pytest.mark.parametrize(
@@ -261,8 +265,10 @@ def test_dedupe_key_is_the_qr_code():
         ("b@x.com", "", "Kid", None, True, True),
         ("b@x.com", "Kid", "Kid", None, True, True),
         ("b@x.com", "Kid", "Other", None, True, False),
-        ("b@x.com", "Kid", "Other", "ADMIN@truesight.me", True, True),
-        ("b@x.com", "Kid", "Other", "attacker@evil.com", True, False),
+        ("b@x.com", "Kid", "Other", _ADMIN, True, True),
+        ("b@x.com", "Kid", "Other", _ATTACKER, True, False),
+        # KAN-311: a bare string -- what the message text carries -- is never authority.
+        ("b@x.com", "Kid", "Other", "ADMIN@truesight.me", True, False),
         ("", "", "Kid", None, True, False),
         ("", "", "b@x.com", None, False, True),
         ("", "old@x.com", "new@x.com", None, False, False),
@@ -275,7 +281,7 @@ def test_guardian_guard_matches_the_apps_script_self_check(
 
 
 def test_guard_override_is_flagged_and_none_values_are_blank():
-    assert qr.decide_guardian_write("o", "a", "b", "sophia@truesight.me", True).overridden
+    assert qr.decide_guardian_write("o", "a", "b", _SOPHIA, True).overridden
     assert qr.decide_guardian_write(None, None, None, None, False).allowed
 
 
@@ -351,6 +357,7 @@ def test_an_existing_guardian_needs_an_allowlisted_override(fake):
             )
         ),
         NOW,
+        verified_signer=_ADMIN,
     )
     assert allowed.cells == {"AD2": "New"}
 

@@ -24,7 +24,7 @@ import os
 from dataclasses import dataclass
 
 from ..config import get_settings
-from .base import FlowSpec, IntakeMeta, NativeContext, flows_for_tags
+from .base import FlowSpec, IntakeMeta, NativeContext, Submitter, flows_for_tags
 from .locks import spreadsheet_lock
 from .shadow import record as record_shadow
 
@@ -127,7 +127,13 @@ def _dedupe_key(spec: FlowSpec, text: str) -> str | None:
     return spec.dedupe_key(text)
 
 
-def _run_one(spec: FlowSpec, text: str, mode: str, intake: IntakeMeta | None = None) -> RunResult:
+def _run_one(
+    spec: FlowSpec,
+    text: str,
+    mode: str,
+    intake: IntakeMeta | None = None,
+    submitter: Submitter | None = None,
+) -> RunResult:
     """Run (or shadow, or duplicate-check) one flow. Raises on handler failure."""
     if spec.handler is None:
         raise RuntimeError(f"native flow {spec.name} has no handler")
@@ -135,7 +141,12 @@ def _run_one(spec: FlowSpec, text: str, mode: str, intake: IntakeMeta | None = N
         logger.info("native: flow %s duplicate for this submission -- not appending", spec.name)
         return RunResult(spec.name, mode, DUPLICATE)
     ctx = NativeContext(
-        text=text, flow=spec.name, mode=mode, dry_run=(mode == MODE_SHADOW), intake=intake
+        text=text,
+        flow=spec.name,
+        mode=mode,
+        dry_run=(mode == MODE_SHADOW),
+        intake=intake,
+        submitter=submitter,
     )
     with spreadsheet_lock(spec.spreadsheet_id):
         # Re-check inside the lock: the probe above was outside it, so another
@@ -159,7 +170,10 @@ def _run_one(spec: FlowSpec, text: str, mode: str, intake: IntakeMeta | None = N
 
 
 def run_for_event(
-    text: str, intake: IntakeMeta | None = None, claimed: tuple[str, ...] = ()
+    text: str,
+    intake: IntakeMeta | None = None,
+    claimed: tuple[str, ...] = (),
+    submitter: Submitter | None = None,
 ) -> list[RunResult]:
     """Attempt every native flow matching ``text``. Always returns; never raises.
 
@@ -184,7 +198,7 @@ def run_for_event(
             results.append(RunResult(spec.name, mode, DEFERRED))
             continue
         try:
-            result = _run_one(spec, text, mode, intake)
+            result = _run_one(spec, text, mode, intake, submitter)
             results.append(result)
             if result.status == DUPLICATE and spec.name in claimed and intake is not None:
                 # The submission was already recorded, so nothing was written -- but the
