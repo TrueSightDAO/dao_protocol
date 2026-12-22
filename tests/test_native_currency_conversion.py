@@ -132,6 +132,14 @@ def build(over: dict | None = None) -> FakeSheets:
             ["Date", "Description", "Fund Handler", "Amount", "Inventory Type"]
         ],
         (OPS, cc.CHAT_LOGS_TAB): [["update_id", "", "", "message_id", "", "", "msg"]],
+        # The two allowlists the Main Ledger's own validation ranges point at.
+        (MAIN, "Currencies"): [["Currency"], ["USD"], ["BRL"]],
+        (MAIN, "Contributors contact information"): [
+            ["Name"],
+            ["(header filler)"],
+            ["(header filler)"],
+            ["Gary Teh"],
+        ],
     }
     tabs.update(over or {})
     return FakeSheets(tabs)
@@ -474,3 +482,178 @@ def test_compare_leg_reports_a_real_divergence():
     actual = ["20261221", "USD to BRL conversion", "Gary Teh", "-100.00", "BRL"]
     diffs = cc.compare_leg(planned, actual)
     assert len(diffs) == 1 and diffs[0].startswith("col5")
+
+
+# ------------------------------- ledger append eligibility (2026-12-21 lesson)
+
+
+def test_a_leg_whose_entity_is_not_in_the_ledger_is_refused(fake):
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Nobody At All", -1.0, "USD"])
+    reason = cc.leg_refusal(leg)
+    assert "Contributors contact information" in reason
+    assert "Nobody At All" in reason
+
+
+def test_a_leg_whose_currency_is_not_in_the_ledger_is_refused(fake):
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Gary Teh", -1.0, "XYZ"])
+    reason = cc.leg_refusal(leg)
+    assert "Currencies" in reason
+    assert "XYZ" in reason
+
+
+def test_a_leg_that_matches_the_allowlists_is_appendable(fake):
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "Gary Teh", -1.0, "USD"])
+    assert cc.leg_refusal(leg) is None
+
+
+def test_a_managed_ledger_leg_is_checked_against_entities_and_states(fake):
+    agl = "1Uo5p3nzWsD6HIw98tCiNYSBmSjXeGkdmopsXpket1Mc"  # AGL4
+    fake.tabs[(agl, "Entities")] = [["Ledger Entities"], ["TrueSight DAO"], ["Gary Teh"]]
+    # States!A = Currency, States!C = Category -- 'Assets' must sit in COLUMN C.
+    fake.tabs[(agl, "States")] = [
+        ["Currency", "B", "Category"],
+        ["USD", "", "Equity"],
+        ["BRL", "", "Assets"],
+    ]
+    ok = cc.Leg(agl, cc.TRANSACTIONS_TAB, ["20261221", "d", "Gary Teh", -1.0, "USD", "Assets"])
+    assert cc.leg_refusal(ok) is None
+    ghost = cc.Leg(agl, cc.TRANSACTIONS_TAB, ["20261221", "d", "Ghost", -1.0, "USD", "Assets"])
+    assert "Entities" in cc.leg_refusal(ghost)
+    bad_cat = cc.Leg(agl, cc.TRANSACTIONS_TAB, ["20261221", "d", "Gary Teh", 1.0, "USD", "Revenue"])
+    assert "States" in cc.leg_refusal(bad_cat)
+
+
+def test_a_blank_entity_cell_is_not_treated_as_a_validation_failure(fake):
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "d", "", -1.0, "USD"])
+    assert cc.leg_refusal(leg) is None
+
+
+def test_an_unmodelled_tab_is_not_validated(fake):
+    leg = cc.Leg(MAIN, "Some Other Tab", ["20261221", "d", "Ghost", -1.0, "XYZ"])
+    assert cc.leg_refusal(leg) is None
+
+
+def test_handle_refuses_and_marks_failed_when_the_ledger_would_reject_the_row(fake):
+    text = EVENT.replace("Warehouse Manager: Gary Teh", "Warehouse Manager: Nobody At All")
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        [
+            UPDATE_ID,
+            MESSAGE_ID,
+            text,
+            "",
+            "Nobody At All",
+            "offchain",
+            "",
+            "USD",
+            "100.00",
+            "BRL",
+            "520.00",
+            "20261221",
+            "",
+            "NEW",
+            "",
+        ]
+    )
+    plan = cc.handle(ctx(text))
+    assert legs(fake) == []  # nothing appended: no half-written row, no retry loop
+    assert "Contributors contact information" in plan.refused
+    assert plan.outcome == "FAILED"
+    assert intake_row(fake)[cc.CC_STATUS_COL] == cc.STATUS_FAILED
+
+
+# ------------------------------------------------------ 100% coverage closure
+
+
+def test_num_parses_and_returns_none_for_blank_and_junk():
+    assert cc._num("") is None
+    assert cc._num(None) is None
+    assert cc._num("  ") is None
+    assert cc._num("not-a-number") is None
+    assert cc._num("1,234.5") == 1234.5
+
+
+def test_extract_request_transaction_id_reads_the_line():
+    assert cc.extract_request_transaction_id(EVENT) == REQ_ID
+    assert cc.extract_request_transaction_id("no id here") == ""
+
+
+def test_build_plan_refuses_when_a_currency_is_missing():
+    event = cc.parse(EVENT.replace("Target Currency: BRL", "Target Currency: "))
+    event.target_currency = ""
+    assert cc.build_plan(event, EVENT, "now").refused == "Invalid amounts/currencies"
+
+
+def test_build_plan_refuses_a_non_positive_source_amount():
+    event = cc.parse(EVENT)
+    event.source_amount = 0.0
+    assert cc.build_plan(event, EVENT, "now").refused == "Invalid amounts/currencies"
+
+
+def test_build_plan_refuses_a_nan_amount():
+    event = cc.parse(EVENT)
+    event.source_amount = float("nan")
+    assert cc.build_plan(event, EVENT, "now").refused == "Non-numeric amount"
+
+
+def test_build_plan_declares_a_non_yyyymmdd_date_unsupported():
+    text = EVENT.replace("Conversion Date: 20261221", "Conversion Date: 21/12/2026")
+    plan = cc.build_plan(cc.parse(text), text, "now")
+    assert "chat-log fallback not ported" in plan.unsupported
+
+
+def test_claim_raises_when_the_plan_is_unsupported(fake):
+    text = EVENT.replace("Conversion Date: 20261221", "Conversion Date: 21/12/2026")
+    with pytest.raises(RuntimeError, match="chat-log fallback"):
+        cc.claim(meta(text))
+
+
+def test_intake_row_lookup_returns_none_without_any_ids(fake):
+    assert cc._intake_row_for("", "") is None
+
+
+def test_row_status_of_an_out_of_range_row_is_blank(fake):
+    assert cc._row_status(999) == ""
+
+
+def test_release_with_no_intake_row_is_a_noop(fake):
+    cc.release(meta())  # nothing to release, and nothing raised
+
+
+def test_find_existing_ledger_lines_without_a_request_id_is_blank(fake):
+    assert cc.find_existing_ledger_lines(MAIN, cc.OFFCHAIN_TAB, "") == ""
+
+
+def test_a_leg_shorter_than_the_validated_column_skips_that_column(fake):
+    leg = cc.Leg(MAIN, cc.OFFCHAIN_TAB, ["20261221", "only two cells"])
+    assert cc.leg_refusal(leg) is None
+
+
+def test_handle_refuses_to_write_without_intake_meta(fake):
+    c = NativeContext(text=EVENT, flow=cc.FLOW, mode="on", dry_run=False, intake=None)
+    with pytest.raises(RuntimeError, match="no intake meta"):
+        cc.handle(c)
+
+
+def test_handle_raises_when_the_intake_row_vanished_after_the_claim(fake, monkeypatch):
+    cc.claim(meta())
+    monkeypatch.setattr(cc, "_intake_row_for", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="vanished"):
+        cc.handle(ctx())
+
+
+def test_dedupe_key_is_the_request_transaction_id():
+    assert cc.dedupe_key(EVENT) == REQ_ID
+    assert cc.dedupe_key("nothing") == ""
+
+
+def test_norm_cell_handles_blank_and_none():
+    assert cc._norm_cell("") == ""
+    assert cc._norm_cell(None) == ""
+
+
+def test_intake_row_lookup_scans_past_a_non_matching_row(fake):
+    fake.tabs[(OPS, cc.INTAKE_TAB)].append(
+        ["999", "888", "other event", "", "Gary Teh", "offchain", "", "USD", "1.00"]
+    )
+    assert cc._intake_row_for(UPDATE_ID, MESSAGE_ID) is None
+    assert cc._intake_row_for("999", "888") == 2

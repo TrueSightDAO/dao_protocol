@@ -438,6 +438,77 @@ def find_existing_ledger_lines(spreadsheet_id: str, tab: str, request_id: str) -
     return ",".join(hits)
 
 
+# ------------------------------------------ ledger append eligibility (2026-12-21 lesson)
+# Shipment ledgers carry STRICT data validation on Transactions!C (Entities), E
+# (States!A) and F (States!C). A GAS setValues/appendRow that fails validation leaves a
+# HALF-WRITTEN A:B row and retries on every run. append_row_raw (valueInputOption=RAW)
+# does not trip the validator at all, so it would instead write an entity the ledger has
+# never heard of -- silently breaking every downstream SUM and join. Neither outcome is
+# acceptable, so the native writer PRE-CHECKS the target's allowlists and refuses.
+#
+# Verified live 2026-12-21 against AGL4 (1Uo5p3nzWsD6HIw98tCiNYSBmSjXeGkdmopsXpket1Mc):
+#   Transactions!C -> =Entities!$A$2:$A$1745   strict=True
+#   Transactions!E -> =States!$A$2:$A$1000     strict=True
+#   Transactions!F -> =States!$C$2:$C$1000     strict=True
+# and against the Main Ledger 'offchain transactions':
+#   !C -> ='Contributors contact information'!$A$4:$A$1218
+#   !E -> =Currencies!$A$2:$A$1006
+VALIDATION_COLS: dict[str, dict[int, tuple[str, str]]] = {
+    TRANSACTIONS_TAB: {
+        2: ("Entities", "A2:A"),  # C  entity / warehouse manager (STRICT)
+        4: ("States", "A2:A"),  # E  currency                  (STRICT)
+        5: ("States", "C2:C"),  # F  category                  (STRICT)
+    },
+    OFFCHAIN_TAB: {
+        2: ("Contributors contact information", "A4:A"),  # C  fund handler
+        4: ("Currencies", "A2:A"),  # E  inventory type
+    },
+}
+
+
+def _allowlist(spreadsheet_id: str, tab: str, rng: str, cache: dict) -> set[str]:
+    """Allowed values for one validation range, read once per handle() call."""
+    key = (spreadsheet_id, tab, rng)
+    if key not in cache:
+        rows = sheets.get_values(spreadsheet_id, f"{_q(tab)}!{rng}") or []
+        cache[key] = {_cell(row, 0) for row in rows if _cell(row, 0)}
+    return cache[key]
+
+
+def leg_refusal(leg: Leg, cache: dict | None = None) -> str | None:
+    """Reason this leg must NOT be appended, or None when the target will accept it."""
+    spec = VALIDATION_COLS.get(leg.tab)
+    if spec is None:
+        return None
+    cache = {} if cache is None else cache
+    for col, (tab, rng) in spec.items():
+        if col >= len(leg.values):
+            continue
+        raw = leg.values[col]
+        value = str(raw if raw is not None else "").strip()
+        if not value:
+            continue  # a blank cell is not validated
+        if value not in _allowlist(leg.spreadsheet_id, tab, rng, cache):
+            letter = chr(ord("A") + col)
+            return (
+                f"{leg.tab} col {letter}: {value!r} is not in {tab}!{rng} on that "
+                f"spreadsheet -- the ledger's STRICT data validation would reject the row "
+                f"(Apps Script leaves a half-written A:B row that retries every run), so "
+                f"this leg is refused before it is written"
+            )
+    return None
+
+
+def refuse_unvalidated_legs(plan: Plan, cache: dict | None = None) -> None:
+    """Set ``plan.refused`` when any planned leg would fail the target's validation."""
+    cache = {} if cache is None else cache
+    for leg in plan.legs:
+        reason = leg_refusal(leg, cache)
+        if reason:
+            plan.refused = reason
+            return
+
+
 def _append_leg_verified(leg: Leg) -> int:
     """Append one leg and assert the tab actually grew (:479-488, :503).
 
@@ -463,6 +534,10 @@ def handle(ctx: NativeContext) -> Plan:
     plan = build_plan(event, ctx.text, _now_iso())
     if plan.unsupported:
         raise RuntimeError(f"currency_conversion: {plan.unsupported}")
+    # Never append a row the target ledger's data validation would reject (2026-12-21).
+    # Runs before the dry-run return too, so a dry run REPORTS the refusal instead of
+    # claiming the legs are writable.
+    refuse_unvalidated_legs(plan)
     if ctx.dry_run:
         plan.outcome = "DRY_RUN"
         return plan
