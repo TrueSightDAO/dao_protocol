@@ -116,6 +116,14 @@ class FlowSpec:
     replaces_actions: tuple[str, ...] = ()
 
 
+class NotApplicable(Exception):
+    """Raised by a handler when this event is not its to handle (KAN-290).
+
+    The runner records the flow as SKIPPED -- not FAILED, not reported -- and the
+    flow's Apps Script targets fire exactly as they would with the flow off.
+    """
+
+
 REGISTRY: dict[str, FlowSpec] = {}
 
 

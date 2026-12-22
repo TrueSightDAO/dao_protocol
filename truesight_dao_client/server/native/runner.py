@@ -24,7 +24,7 @@ import os
 from dataclasses import dataclass
 
 from ..config import get_settings
-from .base import FlowSpec, IntakeMeta, NativeContext, Submitter, flows_for_tags
+from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, Submitter, flows_for_tags
 from .locks import spreadsheet_lock
 from .shadow import record as record_shadow
 
@@ -153,7 +153,11 @@ def _run_one(
         # worker may have appended in between.
         if spec.seen is not None and spec.seen(text):
             return RunResult(spec.name, mode, DUPLICATE)
-        plan = spec.handler(ctx)
+        try:
+            plan = spec.handler(ctx)
+        except NotApplicable as why:
+            logger.info("native: %s not applicable to this event -- %s", spec.name, why)
+            return RunResult(spec.name, mode, SKIPPED)
         if mode == MODE_SHADOW:
             # KAN-281 PR 3: the plan a shadowed handler computed is the evidence
             # Gate B is decided on -- log it so parity can diff it against what
@@ -200,6 +204,8 @@ def run_for_event(
         try:
             result = _run_one(spec, text, mode, intake, submitter)
             results.append(result)
+            if result.status == SKIPPED and spec.name in claimed and intake is not None:
+                _release(spec, intake)
             if result.status == DUPLICATE and spec.name in claimed and intake is not None:
                 # The submission was already recorded, so nothing was written -- but the
                 # claim marker WAS. Left behind it is a second marker for an event that
