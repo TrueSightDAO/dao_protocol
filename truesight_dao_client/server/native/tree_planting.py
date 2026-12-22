@@ -600,6 +600,16 @@ def claim(meta: IntakeMeta) -> None:
         logger.exception("cfr claim stub failed; the CFR cron keeps that target")
 
 
+def open_claims() -> list[str]:
+    """KAN-312: update ids whose SunMint stub is still exactly CLAIMED (col M)."""
+    rows = _rows(OPS_SHEET_ID, SUNMINT_TAB)
+    return [
+        _cell(row, COL_UPDATE_ID)
+        for i, row in enumerate(rows)
+        if i and _cell(row, COL_STATUS).strip() == CLAIMED_BY and _cell(row, COL_UPDATE_ID)
+    ]
+
+
 def release(meta: IntakeMeta) -> None:
     """Blank every belt the Apps Script cron reads, so it re-picks this event.
 
@@ -1192,6 +1202,7 @@ SPEC = register(
         dedupe_key=dedupe_key,
         claim=claim,
         release=release,
+        open_claims=open_claims,
         seen=is_seen,
         replaces_actions=(GAS_ACTION, GAS_ACTION_CFR),
     )
