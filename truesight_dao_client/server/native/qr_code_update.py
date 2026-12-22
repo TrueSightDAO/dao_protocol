@@ -352,9 +352,8 @@ def build_plan(update: QrUpdate, now: datetime, verified_signer: object = None) 
         signer_email = signer.email if isinstance(signer, Submitter) else ""
         if normalize_email(update.override_signer) != normalize_email(signer_email):
             logger.warning(
-                "qr_code_update: ignoring text Guardian Override Signer %r; verified signer is %r",
-                update.override_signer,
-                signer,
+                "qr_code_update: ignoring text Guardian Override Signer; verified signer is %r",
+                signer.name if isinstance(signer, Submitter) else None,
             )
     if update.has_stripe_update:
         plan.stripe_cells = _stripe_writes(update)
