@@ -79,6 +79,7 @@ class FakeSheets:
         self.keys: list = []
 
     def get_values(self, sid, rng, **k):
+        self.keys.append((sid, k.get("key_path")))
         if "SunMint Tree Planting" in rng:
             return self.sunmint
         if "Agroverse QR codes" in rng:
@@ -101,6 +102,7 @@ class FakeSheets:
         return [self.chat_a, self.chat_r]
 
     def batch_update(self, sid, data, **k):
+        self.keys.append((sid, k.get("key_path")))
         self.header_writes.append((sid, data))
 
     def append_rows(self, sid, rng, rows, **k):
@@ -118,6 +120,7 @@ class FakeSheets:
         return {}
 
     def append_row(self, sid, rng, row, **k):
+        self.keys.append((sid, k.get("key_path")))
         if rng.startswith("'payouts'"):
             if "tier1" in self.fail:
                 raise RuntimeError("t1")
@@ -558,6 +561,16 @@ def test_blank_header_rows_are_written_and_wrong_ones_refused(fs, caplog):
     assert fs.header_writes[0][1][0]["values"] == [pe.TIER1_HEADERS]
     assert fs.tier1_appended and fs.tier2_appended == []
     assert "Tier-2 row" in caplog.text
+
+
+def test_the_private_workbook_uses_the_ledger_manager_key(fs):
+    """KAN-287: only agroverse-ledger-manager can open the cfr program workbook."""
+    fs.tier2_header = [[]]
+    pe.handle(_ctx(_text()))
+    assert fs.tier2_appended
+    private = {k for sid, k in fs.keys if sid == "PRIVATE"}
+    assert private == {"PRIVATE-KEY"}
+    assert {k for sid, k in fs.keys if sid == pe.OPS_SHEET_ID} == {None}
 
 
 # --- claim / release / open_claims ----------------------------------------------------------

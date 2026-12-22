@@ -270,16 +270,19 @@ class _FakeSheets:
         self.batch_updates = []
         self.mirror_fails = False
         self.mirror_rows = []  # the ops-workbook mirror tab (SS11.3-bis)
+        self.keys = []  # (spreadsheet_id, key_path) for every call
 
     def _table(self):
         return [list(self.headers)] + [list(r) for r in self.rows]
 
-    def get_values(self, spreadsheet_id, range_a1):
+    def get_values(self, spreadsheet_id, range_a1, key_path=None):
+        self.keys.append((spreadsheet_id, key_path))
         if spreadsheet_id != PRIVATE_SHEET:
             return [list(self.headers)] + [list(r) for r in self.mirror_rows]
         return self._table()
 
-    def append_row_raw(self, spreadsheet_id, range_a1, row):
+    def append_row_raw(self, spreadsheet_id, range_a1, row, key_path=None):
+        self.keys.append((spreadsheet_id, key_path))
         if spreadsheet_id != PRIVATE_SHEET and self.mirror_fails:
             # A Sheets API error echoes the offending cell value -- so a mirror
             # failure is the moment a raw key could leak into a log line.
@@ -290,7 +293,8 @@ class _FakeSheets:
         else:
             self.mirror_rows.append(list(row))
 
-    def batch_update(self, spreadsheet_id, data):
+    def batch_update(self, spreadsheet_id, data, key_path=None):
+        self.keys.append((spreadsheet_id, key_path))
         self.batch_updates.append((spreadsheet_id, data))
         rows = self.rows if spreadsheet_id == PRIVATE_SHEET else self.mirror_rows
         for spec in data:
@@ -597,7 +601,7 @@ def test_the_mirror_is_an_upsert_one_active_row_per_planter(fake):
 def test_the_mirror_without_a_header_falls_back_to_the_private_layout(fake, monkeypatch):
     real = fake.get_values
     monkeypatch.setattr(
-        fake, "get_values", lambda sid, a1: [] if sid != PRIVATE_SHEET else real(sid, a1)
+        fake, "get_values", lambda sid, a1, **k: [] if sid != PRIVATE_SHEET else real(sid, a1, **k)
     )
     handle(_ctx())
     assert len(fake.mirror_rows) == 1
@@ -609,8 +613,8 @@ def test_a_mirror_without_a_status_column_still_appends(fake, monkeypatch):
     monkeypatch.setattr(
         fake,
         "get_values",
-        lambda sid, a1: (
-            [no_status, ["x"] * len(no_status)] if sid != PRIVATE_SHEET else real(sid, a1)
+        lambda sid, a1, **k: (
+            [no_status, ["x"] * len(no_status)] if sid != PRIVATE_SHEET else real(sid, a1, **k)
         ),
     )
     handle(_ctx())
@@ -646,3 +650,17 @@ def test_supersedable_edge_rows():
 def test_handle_without_intake_meta(fake):
     ctx = NativeContext(text=_payload(), flow="payout_registration", mode="on", dry_run=True)
     assert handle(ctx).outcome == "rejected"  # no update id -> GAS's first rejection
+
+
+def test_the_private_workbook_is_read_and_written_with_the_ledger_manager_key(fake, monkeypatch):
+    """KAN-286: Edgar's default SA cannot open the cfr program workbook; the
+    ledger-manager SA can. The ops-workbook mirror keeps the default key."""
+    monkeypatch.setenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON", "/keys/ledger-manager.json")
+    claim(_meta())
+    handle(_ctx())
+    handle(_ctx(_meta(update_id="upd-2", message_id="msg-2")))
+    release(_meta(update_id="upd-2", message_id="msg-2"))
+    private = {k for sid, k in fake.keys if sid == PRIVATE_SHEET}
+    mirror = {k for sid, k in fake.keys if sid != PRIVATE_SHEET}
+    assert private == {"/keys/ledger-manager.json"}
+    assert mirror == {None}

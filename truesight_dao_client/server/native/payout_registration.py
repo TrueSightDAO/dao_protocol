@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, register
+from .base import FlowSpec, IntakeMeta, NativeContext, managed_ledger_key, register
 
 logger = logging.getLogger("dao_protocol.native.payout_registration")
 
@@ -328,9 +328,16 @@ def _private_sheet_id() -> str:
     return sheet_id
 
 
+def _key_for(sheet_id: str) -> str | None:
+    """The private workbook is shared with the ledger-manager SA only (KAN-286)."""
+    if sheet_id == os.environ.get(PRIVATE_SHEET_ENV, "").strip():
+        return managed_ledger_key()
+    return None
+
+
 def _table(sheet_id: str, tab: str) -> tuple[list[str], list[list[str]]]:
     """(headers, data rows) for a tab. Rows are returned verbatim."""
-    rows = sheets.get_values(sheet_id, f"{_q(tab)}!A1:ZZ") or []
+    rows = sheets.get_values(sheet_id, f"{_q(tab)}!A1:ZZ", key_path=_key_for(sheet_id)) or []
     if not rows:
         return [], []
     headers = [str(c or "").strip() for c in rows[0]]
@@ -401,6 +408,7 @@ def claim(meta: IntakeMeta) -> None:
         sheet_id,
         f"{_q(PAYOUT_REGISTRATIONS_TAB)}!A:{_col_letter(max(len(row) - 1, 0))}",
         row,
+        key_path=_key_for(sheet_id),
     )
 
 
@@ -443,7 +451,7 @@ def release(meta: IntakeMeta) -> None:
                 "values": [[RELEASED_BY]],
             }
         )
-    sheets.batch_update(sheet_id, data)
+    sheets.batch_update(sheet_id, data, key_path=_key_for(sheet_id))
 
 
 def _supersedable(headers: list[str], row: list[str], pk_hash: str) -> bool:
@@ -518,6 +526,7 @@ def _write_register_row(
             sheet_id,
             f"{_q(PAYOUT_REGISTRATIONS_TAB)}!A:{_col_letter(max(len(row) - 1, 0))}",
             row,
+            key_path=_key_for(sheet_id),
         )
         return
     last = _col_letter(max(len(headers) - 1, 0))
@@ -529,6 +538,7 @@ def _write_register_row(
                 "values": [row],
             }
         ],
+        key_path=_key_for(sheet_id),
     )
 
 
@@ -644,6 +654,7 @@ def handle(ctx: NativeContext) -> Plan:
                 }
                 for row in prior
             ],
+            key_path=_key_for(sheet_id),
         )
 
     _mirror(headers, mapping)
