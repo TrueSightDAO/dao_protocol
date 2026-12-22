@@ -96,6 +96,7 @@ STRIPE_TRACKING = 13  # N
 STRIPE_QR = 15  # P
 
 STATUS_IGNORED = "IGNORED"
+BOOKING_MARKER = "EDGAR BOOKING (KAN-290)"  # == sales_main_ledger.BOOKING_MARKER
 CLAIMED_BY = "Edgar native (KAN-289) - claimed"
 RELEASED_BY = "Edgar native (KAN-289) - released to Apps Script"
 
@@ -444,10 +445,22 @@ def build_plan(meta: IntakeMeta, now: datetime) -> Plan:
         sale.buyer_name,
         sale.buyer_email,
     ]
+    if _booking_handoff(ledger):
+        # KAN-290: hand the sale straight to native booking -- a non-blank J means the
+        # Apps Script tokenizer never sees it as bookable, so only one writer can book it.
+        plan.sales_row[9] = BOOKING_MARKER
     plan.outcome = "CAPTURED"
     plan.sold_by = sold_by
     plan.notify_chat_id = _cell(chat, CL_CHAT_ID)
     return plan
+
+
+def _booking_handoff(ledger: str) -> bool:
+    """True when native AGL4 booking (KAN-290) is ON and this sale books to agl4."""
+    from .runner import MODE_ON, resolve_mode
+    from .sales_main_ledger import FLOW as BOOKING_FLOW, is_agl4
+
+    return is_agl4(ledger) and resolve_mode(BOOKING_FLOW) == MODE_ON
 
 
 def _stripe_writes(sale: Sale) -> dict:

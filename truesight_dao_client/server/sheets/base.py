@@ -132,9 +132,7 @@ def update_cell(spreadsheet_id: str, a1_range: str, value, key_path: str | None 
 _APPEND_RANGE_RE = re.compile(r"^(?P<tab>.+)!(?P<c1>[A-Z]+)\d*:(?P<c2>[A-Z]+)\d*$")
 
 
-def anchored_append_range(
-    spreadsheet_id: str, a1_range: str, key_path: str | None = None
-) -> str:
+def anchored_append_range(spreadsheet_id: str, a1_range: str, key_path: str | None = None) -> str:
     """Pin a ``values.append`` range to the first empty row after the tab's last row.
 
     ``values.append`` does NOT append after the sheet's last row: it searches the given
@@ -183,6 +181,68 @@ def append_row(
         )
         .execute()
     )
+
+
+def update_cell_raw(spreadsheet_id: str, a1_range: str, value, key_path: str | None = None) -> dict:
+    """Write one cell as LITERAL TEXT (`valueInputOption=RAW`).
+
+    The Sheets API equivalent of Apps Script ``setNumberFormat('@')``: an audit cell
+    holding '7290,7291,7292' written USER_ENTERED is parsed as one large number.
+    """
+    return (
+        sheets_service(key_path)
+        .spreadsheets()
+        .values()
+        .update(
+            spreadsheetId=spreadsheet_id,
+            range=a1_range,
+            valueInputOption="RAW",
+            body={"values": [[value]]},
+        )
+        .execute()
+    )
+
+
+def append_rows(
+    spreadsheet_id: str, a1_range: str, rows: list[list], key_path: str | None = None
+) -> dict:
+    """Append several rows in ONE `values.append` call (anchored, USER_ENTERED, INSERT_ROWS).
+
+    One call means the rows land contiguously and together -- a multi-leg booking can
+    never be left half-written by a failure between legs. Numeric strings are coerced as
+    in :func:`append_row`. Read the landed rows back with :func:`appended_rows`.
+    """
+    return (
+        sheets_service(key_path)
+        .spreadsheets()
+        .values()
+        .append(
+            spreadsheetId=spreadsheet_id,
+            range=anchored_append_range(spreadsheet_id, a1_range, key_path=key_path),
+            valueInputOption="USER_ENTERED",
+            insertDataOption="INSERT_ROWS",
+            body={"values": [coerce_row_numeric(r) for r in rows]},
+        )
+        .execute()
+    )
+
+
+_UPDATED_RANGE_RE = re.compile(r"![A-Z]+(?P<r1>\d+)(?::[A-Z]+(?P<r2>\d+))?$")
+
+
+def appended_rows(response: dict) -> list[int]:
+    """1-based row numbers a `values.append` response says it wrote (`updates.updatedRange`).
+
+    Exact even when another writer appends at the same moment -- unlike re-reading the
+    tab's height afterwards. Empty when the response carries no range.
+    """
+    rng = ((response or {}).get("updates") or {}).get("updatedRange") or ""
+    match = _UPDATED_RANGE_RE.search(rng)
+    if not match:
+        return []
+    first = int(match.group("r1"))
+    last = int(match.group("r2") or first)
+    return list(range(first, last + 1))
 
 
 def append_row_raw(

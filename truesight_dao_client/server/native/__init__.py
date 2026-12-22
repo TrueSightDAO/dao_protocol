@@ -17,6 +17,7 @@ from . import qr_code_update  # noqa: E402,F401  KAN-282
 from . import tree_planting  # noqa: E402,F401  KAN-284
 from . import tree_planting_link  # noqa: E402,F401  KAN-285
 from . import sales_capture  # noqa: E402,F401  KAN-289
+from . import sales_main_ledger  # noqa: E402,F401  KAN-290
 
 __all__ = [
     "REGISTRY",
