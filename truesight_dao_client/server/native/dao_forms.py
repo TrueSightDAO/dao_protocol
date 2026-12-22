@@ -126,16 +126,33 @@ def _flag(params: Mapping[str, Any], key: str) -> bool:
     return bool(_s(params.get(key)))
 
 
+def _jsnum(value: Any) -> Any:
+    """Render an integral float as an ``int``.
+
+    JS has one number type and ``JSON.stringify(150.0)`` is ``150``, so a Python ``150.0``
+    on the wire would break byte parity with the Apps Script. The promotion stops at 1e21,
+    where JS switches to exponent notation and a Python int would also be unbounded.
+    """
+    if isinstance(value, bool) or not isinstance(value, float):
+        return value
+    if value.is_integer() and abs(value) < 1e21:
+        return int(value)
+    return value
+
+
 def _parse_float(raw: Any) -> float | None:
-    """JS ``parseFloat`` + ``isNaN``: a numeric prefix, else None."""
+    """JS ``parseFloat`` + ``isNaN``: a numeric prefix, else None.
+
+    An integral result comes back as an ``int`` -- see :func:`_jsnum`.
+    """
     if raw is None or raw == "":
         return None
     if isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
-        return float(raw)
+        return _jsnum(float(raw))
     match = _FLOAT_PREFIX.match(str(raw).strip())
-    return float(match.group(0)) if match else None
+    return _jsnum(float(match.group(0))) if match else None
 
 
 def _encode(name: str) -> str:
@@ -266,7 +283,7 @@ def list_assets(manager_key: Any, main_only: bool = False) -> list:
     for row in _read_inventory_rows():
         if _cell(row, 1) != manager_name:
             continue
-        item: dict = {"currency": _raw(row, 0), "amount": _raw(row, 2)}
+        item: dict = {"currency": _raw(row, 0), "amount": _jsnum(_raw(row, 2))}
         unit_cost = _parse_float(_raw(row, 3))
         if unit_cost is not None:
             item["unit_cost"] = unit_cost
@@ -349,6 +366,13 @@ def list_all_currencies() -> dict:
             bucket["total_quantity"] += quantity
             per_ledger = bucket["ledger_quantities"]
             per_ledger[ledger_name] = per_ledger.get(ledger_name, 0.0) + quantity
+
+    # JS numbers carry no int/float distinction, so normalise the sums before they go out.
+    for bucket in quantities.values():
+        bucket["total_quantity"] = _jsnum(bucket["total_quantity"])
+        bucket["ledger_quantities"] = {
+            name: _jsnum(value) for name, value in bucket["ledger_quantities"].items()
+        }
 
     # GAS re-filters ``total_quantity > 0`` here, but every bucket that exists has had at
     # least one positive quantity added to it, so that filter is provably always true.

@@ -474,3 +474,42 @@ def test_route_exposes_the_query_string(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"ok": True}
     assert seen["params"] == {"list": "1", "manager": "Gary Teh"}
+
+
+def test_parse_float_renders_an_integral_result_as_an_int():
+    assert dao_forms._parse_float("150") == 150
+    assert isinstance(dao_forms._parse_float("150"), int)
+    assert isinstance(dao_forms._parse_float(150.0), int)
+
+
+def test_jsnum_leaves_anything_that_is_not_an_integral_float_alone():
+    assert dao_forms._jsnum(2.5) == 2.5
+    assert dao_forms._jsnum("150") == "150"
+    assert dao_forms._jsnum(True) is True
+    assert dao_forms._jsnum(7) == 7
+
+
+def test_jsnum_stops_promoting_where_js_switches_to_exponent_notation():
+    assert isinstance(dao_forms._jsnum(1e30), float)
+
+
+def test_manager_amount_is_rendered_without_a_trailing_point_zero(monkeypatch):
+    install(monkeypatch, rows={INVENTORY_TAB: [["Bar", "Gary Teh", 2.0, "", ""]]})
+    payload = dao_forms.list_assets("Gary Teh", main_only=True)
+    assert payload[0]["amount"] == 2
+    assert isinstance(payload[0]["amount"], int)
+
+
+def test_all_currencies_totals_are_integral_ints(monkeypatch):
+    install(
+        monkeypatch,
+        rows={
+            INVENTORY_TAB: [
+                ["Bar", "Gary Teh", 3, "", ""],
+                ["Bar", "Kirsten", 2, "", ""],
+            ]
+        },
+    )
+    bucket = dao_forms.list_all_currencies()["data"]["currencies"][0]
+    assert bucket["total_quantity"] == 5
+    assert isinstance(bucket["total_quantity"], int)

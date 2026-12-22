@@ -14,8 +14,14 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..native import dao_forms as native
+from ..native import dao_forms_providers as providers
 
 router = APIRouter()
+
+# The external-ledger provider holds no instance state (its module docstring explains why),
+# so one shared instance behaves like the script's per-execution cache and cannot go stale
+# between requests.
+native.set_providers(providers.DaoFormsProviders())
 
 
 @router.get("/dao/dao-forms")
