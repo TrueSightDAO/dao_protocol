@@ -146,6 +146,10 @@ class Settings(BaseSettings):
     order_notification_from: str = "Edgar <admin+edgar@truesight.me>"
     gmail_token_json: str = ""
     gmail_timeout_s: float = 20.0
+    # "Your tree has been planted" emails to the QR owner and tree guardian, sent when a QR is
+    # linked to a tree (native [TREE PLANTING LINK EVENT]). Same Gmail token as above.
+    # DAO_PROTOCOL_TREE_NOTIFICATION_FROM.
+    tree_notification_from: str = "TrueSight DAO <admin+edgar@truesight.me>"
 
     # GitHub PAT for /dao attachment uploads to TrueSightDAO repos (DAO_PROTOCOL_GITHUB_PAT).
     github_pat: str = ""

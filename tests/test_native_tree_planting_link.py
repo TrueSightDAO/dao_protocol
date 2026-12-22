@@ -154,6 +154,25 @@ def build(over: dict | None = None) -> FakeSheets:
     return FakeSheets(tabs)
 
 
+class MailSpy:
+    """Stands in for tree_planted_notification.notify; records every call."""
+
+    def __init__(self, result=None):
+        self.calls: list[tuple] = []
+        self.result = result or {"owner": "sent", "guardian": "none"}
+
+    def __call__(self, planting, owner_email, guardian_email, guardian_name):
+        self.calls.append((planting, owner_email, guardian_email, guardian_name))
+        return dict(self.result)
+
+
+@pytest.fixture(autouse=True)
+def mail(monkeypatch):
+    spy = MailSpy()
+    monkeypatch.setattr(tpl.tree_mail, "notify", spy)
+    return spy
+
+
 @pytest.fixture
 def fake(monkeypatch):
     f = build()
@@ -987,3 +1006,70 @@ def test_customer_contributor_main_route_uses_the_program_account():
         "SunMint Tree Planting Contract - main"
     )
     assert tpl.customer_contributor("Gary Teh", "https://agroverse.shop/agl4", False) == "Gary Teh"
+
+
+# ---------------------------------------------------------------- notifications
+GUARDIAN_COLS = {tpl.GUARDIAN_NAME_COL: "Kit Guardian", tpl.GUARDIAN_EMAIL_COL: "kit@example.com"}
+
+
+def _with_guardian(monkeypatch):
+    f = build(
+        {
+            (MAIN, tpl.QR_TAB): [
+                mk(36, {0: "qr_code", 2: "Ledger URL", 3: "status"}),
+                mk(36, {0: QR, 2: LEDGER_URL, 3: "SOLD", 11: "owner@example.com", **GUARDIAN_COLS}),
+            ]
+        }
+    )
+    return install(monkeypatch, f)
+
+
+def test_build_plan_tree_link_carries_owner_guardian_and_planting(monkeypatch):
+    _with_guardian(monkeypatch)
+    plan = tpl.build_plan(tpl.parse(link_text()), NOW)
+    assert plan.outcome == "LINKED"
+    assert plan.owner_email == "owner@example.com"
+    assert plan.guardian_email == "kit@example.com" and plan.guardian_name == "Kit Guardian"
+    p = plan.planting
+    assert (p.qr_code, p.planting_date, p.latitude, p.longitude, p.photo_url) == (
+        QR,
+        "20261201",
+        "1.23",
+        "4.56",
+        "https://img/x.jpg",
+    )
+
+
+def test_handle_on_tree_link_emails_and_stamps_col_ab(monkeypatch, mail):
+    f = _with_guardian(monkeypatch)
+    plan = tpl.handle(ctx(link_text(), dry_run=False, intake=None))
+    assert plan.outcome == "LINKED"
+    assert len(mail.calls) == 1
+    _p, owner, guardian, name = mail.calls[0]
+    assert (owner, guardian, name) == ("owner@example.com", "kit@example.com", "Kit Guardian")
+    assert plan.notified == {"owner": "sent", "guardian": "none"}
+    stamp = f.tabs[(MAIN, tpl.QR_TAB)][1][tpl.NOTIFICATION_SENT_COL]
+    assert re.match(r"^\d{4}-\d{2}-\d{2}T", stamp)
+
+
+def test_handle_on_tree_link_leaves_col_ab_blank_when_nothing_sent(monkeypatch, mail):
+    f = _with_guardian(monkeypatch)
+    mail.result = {"owner": "error", "guardian": "error"}
+    tpl.handle(ctx(link_text(), dry_run=False, intake=None))
+    assert len(mail.calls) == 1
+    assert f.tabs[(MAIN, tpl.QR_TAB)][1][tpl.NOTIFICATION_SENT_COL] == ""
+
+
+def test_no_email_on_dry_run_refusal_reject_or_plot_link(fake, mail):
+    tpl.handle(ctx(link_text()))  # dry run
+    tpl.handle(ctx(link_text(qr="NO_SUCH_QR"), dry_run=False))
+    tpl.handle(ctx(link_text(tag=tpl.REJECT_TAG, reason="x"), dry_run=False))
+    plan = tpl.handle(ctx(link_text(msg="", plot="PLOT-1"), dry_run=False))
+    assert plan.outcome == "LINKED" and plan.planting is None
+    assert mail.calls == []
+
+
+def test_send_notifications_needs_a_qr_row(mail):
+    plan = tpl.Plan(qr_code=QR, planting=tpl.tree_mail.Planting(qr_code=QR))
+    tpl._send_notifications(plan)
+    assert mail.calls == []
