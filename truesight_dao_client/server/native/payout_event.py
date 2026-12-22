@@ -562,12 +562,20 @@ def _chat_log_tail() -> tuple[int, list, list]:
     return start + 1, col_a[start:], col_r[start:]
 
 
+def _key_for(spreadsheet_id: str) -> str | None:
+    """The private workbook is shared with the ledger-manager SA only (KAN-287)."""
+    return managed_ledger_key() if spreadsheet_id == _private_sheet_id() else None
+
+
 def _ensure_tab(spreadsheet_id: str, tab: str, headers: list[str]) -> None:
     """payoutEventEnsureTab_ for an existing tab: write headers onto a blank row 1 only."""
-    got = sheets.get_values(spreadsheet_id, f"{_q(tab)}!1:1") or []
+    key = _key_for(spreadsheet_id)
+    got = sheets.get_values(spreadsheet_id, f"{_q(tab)}!1:1", key_path=key) or []
     first = [str(c).strip() for c in (got[0] if got else [])]
     if not any(first):
-        sheets.batch_update(spreadsheet_id, [{"range": f"{_q(tab)}!A1", "values": [headers]}])
+        sheets.batch_update(
+            spreadsheet_id, [{"range": f"{_q(tab)}!A1", "values": [headers]}], key_path=key
+        )
     elif first[: len(headers)] != headers:
         raise RuntimeError(f"payout_event: {tab} row 1 is not the expected header row")
 
@@ -675,7 +683,12 @@ def handle(ctx: NativeContext) -> Plan:
     if plan.tier2_row:
         try:
             _ensure_tab(_private_sheet_id(), TIER2_TAB, TIER2_HEADERS)
-            sheets.append_row(_private_sheet_id(), f"{_q(TIER2_TAB)}!A:Q", plan.tier2_row)
+            sheets.append_row(
+                _private_sheet_id(),
+                f"{_q(TIER2_TAB)}!A:Q",
+                plan.tier2_row,
+                key_path=managed_ledger_key(),
+            )
         except Exception as exc:
             logger.error(
                 "payout_event: Tier-2 row for %s not written (%s)",
