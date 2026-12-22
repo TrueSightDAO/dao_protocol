@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .base import FlowSpec
+from .base import FlowSpec, register
 
 FLOW = "payout_registration"
 TAG = "[PAYOUT REGISTRATION]"
@@ -258,10 +258,16 @@ def dedupe_key(text: str) -> str:
 # Registration lands in the follow-up PR that implements handle() together with
 # the confirmed claim marker -- until then arming this flow could neither do
 # the work nor suppress the GAS webhook it is meant to replace.
-SPEC = FlowSpec(
-    name=FLOW,
-    event_tags=(TAG,),
-    spreadsheet_id=OPS_SHEET_ID,
-    handler=None,
-    dedupe_key=dedupe_key,
+# Registered with handler=None: the framework's `named but not implemented yet`
+# state. The runner reports it `failed` rather than letting it look like success,
+# so the flow can never take a native path until handle() lands. Arming is a
+# separate act and stays with Envoy/Gary.
+SPEC = register(
+    FlowSpec(
+        name=FLOW,
+        event_tags=(TAG,),
+        spreadsheet_id=OPS_SHEET_ID,
+        handler=None,
+        dedupe_key=dedupe_key,
+    )
 )
