@@ -1,0 +1,11 @@
+# KAN-312: run the stale-claim sweeper every 10 minutes.
+[Unit]
+Description=Every 10 min: release stale native claims (KAN-312)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,15 @@
+# KAN-312: one pass of the stale-claim sweeper (run by the .timer of the same name).
+#   sudo cp truesight-dao-sweep-claims.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now truesight-dao-sweep-claims.timer
+
+[Unit]
+Description=TrueSight DAO: release stale native claims to Apps Script (KAN-312)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/dao_protocol
+EnvironmentFile=-/home/ubuntu/dao_protocol/.env
+Environment=DAO_PROTOCOL_ENVIRONMENT=production
+ExecStart=/home/ubuntu/dao_protocol/.venv/bin/truesight-dao-sweep-claims

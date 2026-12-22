@@ -49,6 +49,9 @@ HandlerFn = Callable[["NativeContext"], Any]
 SeenFn = Callable[[str], bool]
 DedupeKeyFn = Callable[[str], str]
 ClaimFn = Callable[["IntakeMeta"], Any]
+# KAN-312: update ids of this flow's claims still in the CLAIMED state (not completed,
+# not released) -- what the stale-claim sweeper may hand back to Apps Script.
+OpenClaimsFn = Callable[[], list]
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,7 @@ class FlowSpec:
     dedupe_key: DedupeKeyFn | None = None
     claim: ClaimFn | None = None
     release: ClaimFn | None = None
+    open_claims: OpenClaimsFn | None = None
     replaces_actions: tuple[str, ...] = ()
 
 

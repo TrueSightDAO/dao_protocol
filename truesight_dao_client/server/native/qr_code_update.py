@@ -429,6 +429,12 @@ def claim(meta: IntakeMeta) -> None:
     )
 
 
+def open_claims() -> list[str]:
+    """KAN-312: update ids whose tracking row is still exactly CLAIMED (col H)."""
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(TRACKING_TAB)}!A2:H") or []
+    return [_cell(row, 1) for row in rows if _cell(row, 7) == CLAIMED_BY and _cell(row, 1)]
+
+
 def release(meta: IntakeMeta) -> None:
     """Blank the claim's A/B so the Apps Script cron processes this submission."""
     row = _tracking_row_for(meta.update_id)
@@ -512,6 +518,7 @@ SPEC = register(
         dedupe_key=dedupe_key,
         claim=claim,
         release=release,
+        open_claims=open_claims,
         replaces_actions=(GAS_ACTION,),
     )
 )
