@@ -22,6 +22,7 @@ from . import currency_conversion  # noqa: E402,F401  KAN-304
 from . import sales_capture  # noqa: E402,F401  KAN-289
 from . import sales_main_ledger  # noqa: E402,F401  KAN-290
 from . import sales_managed_ledger  # noqa: E402,F401  KAN-291
+from . import payout_registration  # noqa: E402,F401  KAN-286
 
 __all__ = [
     "REGISTRY",
