@@ -41,7 +41,7 @@ from urllib.parse import urljoin
 import requests
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
+from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register, managed_ledger_key
 from .sales_main_ledger import (
     OPS_SHEET_ID,
     QS_CASH,
@@ -167,7 +167,9 @@ def resolve_redirect(url: str) -> str:
 def booked_qr_codes(ledger_id: str) -> set[str]:
     """``qrCodesBookedIn_``: QR codes with a NON-ZERO leg (col B ``- Item:``, col D amount)."""
     found: set[str] = set()
-    for row in sheets.get_values(ledger_id, f"{_q(DEST_TAB)}!B2:D") or []:
+    for row in (
+        sheets.get_values(ledger_id, f"{_q(DEST_TAB)}!B2:D", key_path=managed_ledger_key()) or []
+    ):
         m = _ITEM_RE.search(_cell(row, 0))
         if not m:
             continue
@@ -302,7 +304,9 @@ def handle(ctx: NativeContext) -> Plan:
         plan.outcome = STATUS_ACCOUNTED
         return plan
     try:
-        response = sheets.append_rows(ledger_id, f"{_q(DEST_TAB)}!A:F", plan.legs)
+        response = sheets.append_rows(
+            ledger_id, f"{_q(DEST_TAB)}!A:F", plan.legs, key_path=managed_ledger_key()
+        )
         landed = sheets.appended_rows(response)
         if len(landed) != len(plan.legs):
             raise RuntimeError(f"append reported rows {landed!r} for {len(plan.legs)} legs")

@@ -48,7 +48,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
+from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register, managed_ledger_key
 
 logger = logging.getLogger("dao_protocol.native.payout_event")
 
@@ -373,7 +373,7 @@ def _accrual_descriptions() -> list[str]:
 
 def _sheet_tz(spreadsheet_id: str) -> ZoneInfo:
     meta = (
-        sheets.sheets_service()
+        sheets.sheets_service(managed_ledger_key())
         .spreadsheets()
         .get(spreadsheetId=spreadsheet_id, fields="properties.timeZone")
         .execute()
@@ -614,7 +614,12 @@ def _write_legs(plan: Plan) -> None:
     """Managed leg first, then all main legs in one append. Raises only before money moves."""
     s = plan.settlement
     if plan.managed_rows:
-        sheets.append_rows(s.managed_ledger_id, f"{_q(MANAGED_TAB)}!A:F", plan.managed_rows)
+        sheets.append_rows(
+            s.managed_ledger_id,
+            f"{_q(MANAGED_TAB)}!A:F",
+            plan.managed_rows,
+            key_path=managed_ledger_key(),
+        )
     try:  # every leg shape carries at least one main leg
         sheets.append_rows(MAIN_LEDGER_ID, f"{_q(OFFCHAIN_TAB)}!A:G", plan.main_rows)
     except Exception as exc:

@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 
 from ..services import tree_planted_notification as tree_mail
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, register
+from .base import FlowSpec, IntakeMeta, NativeContext, register, managed_ledger_key
 
 logger = logging.getLogger("dao_protocol.native.tree_planting_link")
 
@@ -787,6 +787,7 @@ def _write_legs(plan: Plan) -> int:
                     leg.literal,
                     leg.category or "Assets",
                 ],
+                key_path=managed_ledger_key(),
             )
         written += 1
     return written

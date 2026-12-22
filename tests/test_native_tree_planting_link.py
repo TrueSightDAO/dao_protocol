@@ -46,8 +46,9 @@ class FakeSheets:
         self.tabs = tabs
         self.appends: list[tuple] = []
         self.updates: list[tuple] = []
+        self.keys: list[tuple] = []
 
-    def get_values(self, spreadsheet_id, rng):
+    def get_values(self, spreadsheet_id, rng, key_path=None):
         ss, tab, a1 = _split(spreadsheet_id, rng)
         rows = self.tabs.get((ss, tab))
         if rows is None:
@@ -65,8 +66,9 @@ class FakeSheets:
             out.append(cells)
         return out
 
-    def append_row_raw(self, spreadsheet_id, rng, values):
+    def append_row_raw(self, spreadsheet_id, rng, values, key_path=None):
         ss, tab, _ = _split(spreadsheet_id, rng)
+        self.keys.append((tab, key_path))
         self.appends.append((ss, tab, list(values)))
         self.tabs.setdefault((ss, tab), []).append(list(values))
 
@@ -964,7 +966,7 @@ def test_handle_on_corrects_col_a_before_booking_any_leg(monkeypatch):
         order.append("update:" + items[0]["range"].split("!")[0].strip("'"))
         real_batch(ss, items)
 
-    def append(ss, rng, values):
+    def append(ss, rng, values, key_path=None):
         order.append("append:" + rng.split("!")[0].strip("'"))
         real_append(ss, rng, values)
 
@@ -1073,3 +1075,17 @@ def test_send_notifications_needs_a_qr_row(mail):
     plan = tpl.Plan(qr_code=QR, planting=tpl.tree_mail.Planting(qr_code=QR))
     tpl._send_notifications(plan)
     assert mail.calls == []
+
+
+def test_the_qr_ledger_leg_uses_the_ledger_writer_key(fake, monkeypatch):
+    """KAN-285: the managed-ledger leg is written by agroverse-ledger-manager."""
+    monkeypatch.setenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON", "/keys/ledger-manager.json")
+    plan = tpl.Plan(
+        qr_code=QR,
+        description="desc",
+        qr_ledger_id="1Uo5p3AAAAAAAAAAAAAAAAAAAA",
+        tracking={"G": NOW},
+        legs=[tpl.Leg("qr", -1, tpl.CUSTOMER_LIABILITY_LITERAL, "inventory", "X", "Liability")],
+    )
+    tpl._write_legs(plan)
+    assert fake.keys == [(tpl.TRANSACTIONS_TAB, "/keys/ledger-manager.json")]

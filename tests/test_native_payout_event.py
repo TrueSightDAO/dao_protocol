@@ -76,6 +76,7 @@ class FakeSheets:
         self.chat_a = [["update_id"]]
         self.chat_r = [["api_response"]]
         self.fail = set()
+        self.keys: list = []
 
     def get_values(self, sid, rng, **k):
         if "SunMint Tree Planting" in rng:
@@ -103,6 +104,7 @@ class FakeSheets:
         self.header_writes.append((sid, data))
 
     def append_rows(self, sid, rng, rows, **k):
+        self.keys.append((sid, k.get("key_path")))
         if sid == pe.MAIN_LEDGER_ID:
             assert rng == "'offchain transactions'!A:G"
             if "main" in self.fail:
@@ -146,6 +148,7 @@ def fs(monkeypatch):
     monkeypatch.setattr(pe, "_now_iso", lambda: ISO)
     monkeypatch.setattr(pe, "_sheet_tz", lambda sid: pe.LEDGER_TZ)
     monkeypatch.setenv(pe.PRIVATE_SHEET_ENV, "PRIVATE")
+    monkeypatch.setenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON", "PRIVATE-KEY")
     return f
 
 

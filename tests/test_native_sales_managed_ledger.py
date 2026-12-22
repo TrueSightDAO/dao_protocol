@@ -31,8 +31,11 @@ class Fake:
         self.landed = "Transactions!A90:F92"
         self.appends, self.raw = [], []
         self.fail = set()
+        self.keys: list = []
 
-    def get_values(self, sid, a1):
+    def get_values(self, sid, a1, key_path=None):
+        if sid == LEDGER_ID:
+            self.keys.append(key_path)
         if "Shipment Ledger Listing" in a1:
             if "listing" in self.fail:
                 raise OSError("listing down")
@@ -43,7 +46,8 @@ class Fake:
             return self.ledger
         return [list(r) for r in self.sales]
 
-    def append_rows(self, sid, a1, rows):
+    def append_rows(self, sid, a1, rows, key_path=None):
+        self.keys.append(key_path)
         if "append" in self.fail:
             raise OSError("sheets down")
         self.appends.append((sid, a1, rows))
@@ -357,3 +361,11 @@ def test_spec_wiring():
     assert mg.SPEC.replaces_actions == ("processNonAgl4Transactions",)
     names = list(base.REGISTRY)
     assert names.index("sales_capture") < names.index("sales_managed_ledger")
+
+
+def test_managed_ledger_io_uses_the_ledger_writer_key(fake, monkeypatch):
+    """KAN-285: edgar-dapp-listener cannot edit 17 of 19 managed ledgers."""
+    monkeypatch.setenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON", "/keys/ledger-manager.json")
+    f = fake([_row()])
+    mg.handle(_ctx())
+    assert f.appends and f.keys and set(f.keys) == {"/keys/ledger-manager.json"}
