@@ -22,6 +22,7 @@ change columns, ``Processed By`` = :data:`PROCESSED_BY`), and RELEASED on failur
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -65,6 +66,53 @@ STRIPE_COL_QR = 16  # P (positional, as in Apps Script)
 GUARDIAN_OVERRIDE_SIGNERS = ("admin@truesight.me", "sophia@truesight.me")
 GUARDIAN_OVERRIDE_LABEL = "Guardian Override Signer"
 
+
+def normalize_email(raw: object) -> str:
+    """Lower-case/trim an email for comparison; blank for anything absent."""
+    return "" if raw is None else str(raw).strip().lower()
+
+
+def _parse_governor_emails(raw: str) -> frozenset[str]:
+    """Comma-separated governor roster -> a set of normalised emails (KAN-311)."""
+    out: set[str] = set()
+    for chunk in (raw or "").split(","):
+        email = chunk.strip().lower()
+        if email:
+            out.add(email)
+    return frozenset(out)
+
+
+# Verified governors allowed to authorise an owner-guard override, beyond the
+# admin/service signers above. Configured by env (DAO_PROTOCOL_GOVERNOR_EMAILS)
+# rather than hard-coded, so adding a governor is config, not a code change.
+GOVERNOR_EMAILS: frozenset[str] = _parse_governor_emails(
+    os.environ.get("DAO_PROTOCOL_GOVERNOR_EMAILS", "")
+)
+
+_CTX_SIGNER_ATTRS = ("submitter_email", "verified_email", "contributor_email", "submitter")
+
+
+def _ctx_verified_signer(ctx: object) -> str | None:
+    """KAN-311: pull the signature-verified submitter email off the native context."""
+    for attr in _CTX_SIGNER_ATTRS:
+        value = getattr(ctx, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def is_authorized_override_signer(verified_signer: object) -> bool:
+    """KAN-311: only a SIGNATURE-VERIFIED admin or governor may override the guard.
+
+    The ``- Guardian Override Signer:`` line in the message text is submitted by the
+    caller and is therefore attacker controlled: :func:`parse` keeps it for audit
+    only and it is NEVER consulted here.
+    """
+    signer = normalize_email(verified_signer)
+    if not signer:
+        return False
+    return signer in GUARDIAN_OVERRIDE_SIGNERS or signer in GOVERNOR_EMAILS
+
 VALID_STATUSES = (
     "SCHEDULED_FOR_MINTING",
     "MINTED",
@@ -96,7 +144,8 @@ class QrUpdate:
     guardian_name: str | None = None
     buyer_name: str | None = None
     guardian_email: str | None = None
-    override_signer: str | None = None
+    override_signer: str | None = None  # AUDIT ONLY (parsed from text, never trusted)
+    verified_signer: str | None = None  # KAN-311: the signature-verified submitter
     has_stripe_update: bool = False
     stripe_session_id: str = ""
     shipping_provider: str = ""
@@ -187,6 +236,12 @@ class GuardDecision:
 def decide_guardian_write(
     owner: object, existing: object, nxt: object, override_signer: object, require_owner: bool
 ) -> GuardDecision:
+    """KAN-239 owner guard, hardened by KAN-311.
+
+    ``override_signer`` MUST be the SIGNATURE-VERIFIED submitter email -- never the
+    ``- Guardian Override Signer:`` value parsed out of the message text. An
+    owner-gated cell can only be overwritten by a verified admin or governor.
+    """
     owner_s = "" if owner is None else str(owner).strip()
     existing_s = "" if existing is None else str(existing).strip()
     next_s = "" if nxt is None else str(nxt).strip()
@@ -196,8 +251,7 @@ def decide_guardian_write(
             "no Owner Email recorded; guardian cannot be set until the tree is linked to an owner",
         )
     if existing_s and existing_s != next_s:
-        signer = "" if override_signer is None else str(override_signer).strip().lower()
-        if not signer or signer not in GUARDIAN_OVERRIDE_SIGNERS:
+        if not is_authorized_override_signer(override_signer):
             return GuardDecision(
                 False, f'already holds "{existing_s}"; a governor/admin override is required'
             )
@@ -246,6 +300,7 @@ class Plan:
     refused: list[str] = field(default_factory=list)
     tracking: dict[str, object] = field(default_factory=dict)
     outcome: str = ""
+    override_text_ignored: str = ""  # KAN-311: text signer, recorded but never trusted
 
 
 def _stripe_writes(update: QrUpdate) -> dict[str, object]:
@@ -278,9 +333,15 @@ def _stripe_writes(update: QrUpdate) -> dict[str, object]:
     raise RuntimeError(f"Stripe Session ID not found in {STRIPE_TAB}: {sess}")
 
 
-def build_plan(update: QrUpdate, now: datetime) -> Plan:
-    """Read the QR row and decide every write. Raises when Apps Script would error."""
+def build_plan(update: QrUpdate, now: datetime, verified_signer: object = None) -> Plan:
+    """Read the QR row and decide every write. Raises when Apps Script would error.
+
+    KAN-311: ``verified_signer`` is the signature-verified submitter email, and it is
+    the ONLY authority that can override an owner-gated cell. The text-parsed
+    ``Guardian Override Signer`` line is recorded for audit and ignored.
+    """
     plan = Plan(qr_code=update.qr_code)
+    signer = verified_signer if verified_signer is not None else update.verified_signer
     if not update.qr_code:
         plan.outcome = "skipped: no QR code in message"
         return plan
@@ -304,13 +365,23 @@ def build_plan(update: QrUpdate, now: datetime) -> Plan:
             return
         owner_col = _header_index(headers, "Owner Email")
         decision = decide_guardian_write(
-            _cell(row, owner_col), _cell(row, col0), value, update.override_signer, require_owner
+            _cell(row, owner_col), _cell(row, col0), value, signer, require_owner
         )
         if not decision.allowed:
             plan.refused.append(f"{label}: {decision.reason}")
             return
         put(col0, value)
 
+    if update.override_signer:
+        # Audit only (KAN-311). This line comes from the message text and cannot
+        # authorise anything; keep it so text-vs-verified mismatches stay visible.
+        plan.override_text_ignored = update.override_signer
+        if normalize_email(update.override_signer) != normalize_email(signer):
+            logger.warning(
+                "qr_code_update: ignoring text Guardian Override Signer %r; verified signer is %r",
+                update.override_signer,
+                signer,
+            )
     if update.has_stripe_update:
         plan.stripe_cells = _stripe_writes(update)
         put(STRIPE_SESSION_COL, update.stripe_session_id or "")
@@ -319,6 +390,9 @@ def build_plan(update: QrUpdate, now: datetime) -> Plan:
         if update.status == "SOLD":
             put(SOLD_DATE_COL, now.astimezone(SHEET_TZ).strftime("%Y-%m-%d %H:%M:%S"))
     if update.email:
+        # KAN-311: New Email (Owner Email, col L) is gated by the same verified-signer
+        # rule. require_owner stays False so an un-owned row can still be bootstrapped;
+        # overwriting an EXISTING different Owner Email needs a verified admin/governor.
         guarded("Owner Email", update.email, require_owner=False)
     if update.member:
         put(MANAGER_COL, update.member)
@@ -426,6 +500,9 @@ def _complete_tracking(meta: IntakeMeta, plan: Plan) -> None:
 def handle(ctx: NativeContext) -> Plan:
     """Compute the plan; in ``on`` mode write it and complete the claim row."""
     update = parse(ctx.text)
+    # KAN-311: thread the SIGNATURE-VERIFIED submitter email into the plan. The
+    # '- Guardian Override Signer:' line in ctx.text is never the authority.
+    update.verified_signer = _ctx_verified_signer(ctx)
     plan = build_plan(update, datetime.now(timezone.utc))
     if ctx.dry_run:
         return plan

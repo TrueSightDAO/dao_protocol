@@ -80,6 +80,7 @@ class NativeContext:
     mode: str
     dry_run: bool
     intake: IntakeMeta | None = None
+    submitter_email: str | None = None
 
 
 @dataclass(frozen=True)
