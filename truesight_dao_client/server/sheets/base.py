@@ -387,3 +387,87 @@ def sort_range(
         .batchUpdate(spreadsheetId=spreadsheet_id, body={"requests": [request]})
         .execute()
     )
+
+
+def _grid_to_a1(title: str, grid: dict) -> str:
+    """A1 range for a Sheets API GridRange (0-based, end-exclusive indexes)."""
+
+    def col(i: int) -> str:
+        letters = ""
+        i += 1
+        while i:
+            i, rem = divmod(i - 1, 26)
+            letters = chr(65 + rem) + letters
+        return letters
+
+    start_row = int(grid.get("startRowIndex") or 0) + 1
+    end_row = int(grid.get("endRowIndex") or start_row)
+    start_col = col(int(grid.get("startColumnIndex") or 0))
+    end_col = col(int(grid.get("endColumnIndex") or 1) - 1)
+    return f"{quoted_prefix(title)}!{start_col}{start_row}:{end_col}{end_row}"
+
+
+def data_validations(
+    spreadsheet_id: str, sheet_name: str, a1_suffix: str = "A1:F2", key_path: str | None = None
+) -> dict[int, dict]:
+    """1-based column index -> the data-validation rule on that column ({} = none).
+
+    ``spreadsheets.get`` with grid data is the only way to see a column's data
+    validation: ``values.get`` never returns it. Both the current
+    ``dataValidationRule`` and the older ``dataValidation`` key are read, and the
+    first row that carries a rule for a column wins (row 1 is the header, row 2 the
+    first data row). A tab whose values a strict rule forbids will make the Sheets
+    API reject a USER_ENTERED write, which is why callers want to know first.
+    """
+    resp = (
+        sheets_service(key_path)
+        .spreadsheets()
+        .get(
+            spreadsheetId=spreadsheet_id,
+            ranges=[f"{quoted_prefix(sheet_name)}!{a1_suffix}"],
+            includeGridData=True,
+            fields=(
+                "sheets.data.rowData.values.dataValidation,"
+                "sheets.data.rowData.values.dataValidationRule"
+            ),
+        )
+        .execute()
+    )
+    rules: dict[int, dict] = {}
+    for grid in resp.get("sheets", []):
+        for data in grid.get("data", []):
+            for row in data.get("rowData", []):
+                for index, cell in enumerate(row.get("values", []), start=1):
+                    rule = cell.get("dataValidationRule") or cell.get("dataValidation")
+                    if rule and index not in rules:
+                        rules[index] = rule
+    return rules
+
+
+def named_range_values(spreadsheet_id: str, name: str, key_path: str | None = None) -> list[str]:
+    """The values inside the named range ``name`` (flattened), [] when it is absent.
+
+    A ONE_OF_RANGE data validation stores the range's NAME, not its values, so the
+    allowed list can only be read by resolving the named range to an A1 range first.
+    """
+    wanted = (name or "").lstrip("=").strip().strip("'")
+    resp = (
+        sheets_service(key_path)
+        .spreadsheets()
+        .get(spreadsheetId=spreadsheet_id, fields="namedRanges,sheets.properties")
+        .execute()
+    )
+    for named in resp.get("namedRanges", []):
+        if (named.get("name") or "").strip() != wanted:
+            continue
+        grid = named.get("range") or {}
+        title = ""
+        for sheet in resp.get("sheets", []):
+            props = sheet.get("properties") or {}
+            if props.get("sheetId") == grid.get("sheetId"):
+                title = props.get("title") or ""
+        if not title:
+            return []
+        rows = get_values(spreadsheet_id, _grid_to_a1(title, grid), key_path=key_path)
+        return [str(v).strip() for row in rows for v in row if str(v).strip()]
+    return []
