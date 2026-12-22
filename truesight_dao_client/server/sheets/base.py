@@ -291,3 +291,40 @@ def to_int(s) -> int:
         return int(str(s).strip() or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def column_data_validation(
+    spreadsheet_id: str, tab: str, col_index: int, key_path: str | None = None
+) -> dict | None:
+    """The data-validation rule on one column of a tab, or ``None`` when it has none.
+
+    Data validation is stored PER CELL, so this reads the column with ``includeGridData``
+    and returns the first ``dataValidation`` block it finds (a governor applies the rule to
+    the whole column, so the blocks are uniform). ``strict`` is the difference that matters:
+    ``strict`` means Sheets REJECTS a value outside the list, unset means it only WARNS and
+    stores the value anyway.
+    """
+    letter = ""
+    n = col_index + 1
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letter = chr(ord("A") + rem) + letter
+    resp = (
+        sheets_service(key_path)
+        .spreadsheets()
+        .get(
+            spreadsheetId=spreadsheet_id,
+            ranges=[f"{quoted_prefix(tab)}!{letter}:{letter}"],
+            includeGridData=True,
+            fields="sheets(data(rowData(values(dataValidation))))",
+        )
+        .execute()
+    )
+    for sheet in resp.get("sheets", []):
+        for data in sheet.get("data", []):
+            for row in data.get("rowData", []):
+                for cell in row.get("values", []):
+                    dv = cell.get("dataValidation")
+                    if dv:
+                        return dv
+    return None

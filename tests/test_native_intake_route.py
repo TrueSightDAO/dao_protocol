@@ -134,3 +134,19 @@ def test_the_lock_is_taken_even_when_no_flow_claims(monkeypatch):
     assert r.status_code == 200
     assert [o[0] for o in order] == ["lock-enter", "append", "lock-exit"]
     assert order[0][1] == telegram_raw_log.SPREADSHEET_ID  # the chat-log sheet, not a per-flow one
+
+
+def test_the_claim_carries_the_signature_verified_reporter_only(monkeypatch):
+    """KAN-304: IntakeMeta.contributor_name is the VERIFIED signer, else None."""
+    from truesight_dao_client.server.native.base import Submitter
+
+    metas: list = []
+    for signer in (Submitter(name="Gary Teh", email="g@x", is_governor=True), None, Submitter("", "", False)):
+        order: list = []
+        _arm(monkeypatch, order)
+        monkeypatch.setattr(native_intake, "claim", lambda meta: metas.append(meta) or ())
+        monkeypatch.setattr(dao_route, "_resolve_submitter", lambda vr, s=signer: s)
+        monkeypatch.setattr(telegram_raw_log, "add_record", lambda text, **k: k["message_id"])
+        monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+        assert client.post("/dao/submit_contribution", data={"text": SIGNED}).status_code == 200
+    assert [m.contributor_name for m in metas] == ["Gary Teh", None, None]
