@@ -16,6 +16,7 @@ from .runner import RunResult, resolve_mode, run_for_event
 from . import qr_code_update  # noqa: E402,F401  KAN-282
 from . import tree_planting  # noqa: E402,F401  KAN-284
 from . import tree_planting_link  # noqa: E402,F401  KAN-285
+from . import sales_capture  # noqa: E402,F401  KAN-289
 
 __all__ = [
     "REGISTRY",
