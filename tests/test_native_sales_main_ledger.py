@@ -191,15 +191,23 @@ def test_spec_wiring():
 # --- capture hands AGL4 sales over only when booking is ON --------------------------------
 
 
-def test_capture_hands_over_only_agl4_sales_with_booking_on(monkeypatch):
-    monkeypatch.delenv("DAO_PROTOCOL_NATIVE_SALES_MAIN_LEDGER", raising=False)
-    assert sc._booking_handoff("https://agroverse.shop/agl4") is False
+def test_capture_hands_over_each_sale_to_the_flow_that_owns_it(monkeypatch):
+    from truesight_dao_client.server.native import sales_managed_ledger as mg
+
+    for k in ("DAO_PROTOCOL_NATIVE_SALES_MAIN_LEDGER", "DAO_PROTOCOL_NATIVE_SALES_MANAGED_LEDGER"):
+        monkeypatch.delenv(k, raising=False)
+    assert sc._booking_handoff("https://agroverse.shop/agl4") == ""
+    assert sc._booking_handoff("https://agroverse.shop/agl13") == ""
     monkeypatch.setenv("DAO_PROTOCOL_NATIVE_SALES_MAIN_LEDGER", "on")
-    assert sc._booking_handoff("https://agroverse.shop/shipments/agl4") is True
-    assert sc._booking_handoff("https://agroverse.shop/agl13") is False
+    assert sc._booking_handoff("https://agroverse.shop/shipments/agl4") == ml.BOOKING_MARKER
+    assert sc._booking_handoff("https://agroverse.shop/agl13") == ""
+    monkeypatch.setenv("DAO_PROTOCOL_NATIVE_SALES_MANAGED_LEDGER", "on")
+    assert sc._booking_handoff("https://agroverse.shop/agl13") == mg.BOOKING_MARKER
+    assert sc._booking_handoff("") == ""
+    # no flow owns it (both Apps Script tokenizers skip it too): never handed over
+    assert sc._booking_handoff("https://truesight.me/sunmint/agl4") == ""
     monkeypatch.setenv("DAO_PROTOCOL_NATIVE_SALES_MAIN_LEDGER", "shadow")
-    assert sc._booking_handoff("https://agroverse.shop/agl4") is False
-    assert sc.BOOKING_MARKER == ml.BOOKING_MARKER
+    assert sc._booking_handoff("https://agroverse.shop/agl4") == ""
 
 
 def test_capture_writes_the_marker_into_col_j(monkeypatch):
