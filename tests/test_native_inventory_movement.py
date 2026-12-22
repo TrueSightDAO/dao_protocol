@@ -44,10 +44,20 @@ INVENTORY_HEADERS = [
 ]
 
 
-def chat_row(update_id=UPDATE_ID, message_id=MESSAGE_ID, contribution=MESSAGE, status_date=None):
+def chat_row(
+    update_id=UPDATE_ID,
+    message_id=MESSAGE_ID,
+    contribution=MESSAGE,
+    status_date=None,
+    is_governor="YES",
+    is_sentinel="",
+):
     row = [""] * 20
     row[0], row[1], row[2], row[3] = update_id, "-1003919341801", "TrueSight DAO", message_id
     row[4], row[6], row[11] = "Gary Teh", contribution, status_date
+    # Governor flag on by default: every live [INVENTORY MOVEMENT] row Edgar
+    # writes carries it, and it is what lets the flow past the auth gate.
+    row[18], row[19] = is_governor, is_sentinel
     return row
 
 
@@ -1041,3 +1051,216 @@ def test_the_duplicate_path_releases_nothing_in_dry_run(fake):
     plan = im.handle(ctx(dry_run=True))
     assert plan.outcome == "duplicate: already booked at row 2"
     assert fake.updates == []  # a shadow run must not mutate the claim
+
+
+# --- authorization (B1): port of inventoryMovementStatusFromTelegramRow_ -------
+
+GOV_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA54jNZdN4xkaGOVKEY"
+MGR_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA54jNZdN4xkaMGRKEY"
+BOT_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA54jNZdN4xkaBOTKEY"
+STALE_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA54jNZdN4xkaSTALEKEY"
+NOBODY_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA54jNZdN4xkaUNKNOWN"
+
+
+def signed(key, extra=""):
+    """A movement body carrying ``key`` -- each signer test needs its own."""
+    return (
+        MESSAGE
+        + "\n--------\n\nMy Digital Signature: "
+        + key
+        + "\nRequest Transaction ID: t-1"
+        + extra
+    )
+
+
+SIGNED = signed(GOV_KEY)
+APPROVED_BY_GOVERNOR = signed(
+    BOT_KEY, "\n- Approved By: Gary Teh | Key FP: a1b2c3 | Session: https://x"
+)
+APPROVED_BY_NOBODY = signed(BOT_KEY, "\n- Approved By: Random Person | Key FP: zzz")
+
+GOVERNORS = [
+    ["Board of Governors"],
+    ["Governors are caretakers of our community."],
+    [],
+    ["Number of Governor Positions", "10"],
+    ["Governors of our DAO"],
+    ["Governor"],
+    ["Gary Teh"],
+    ["Jacob Nelan"],
+    [],
+    ["Kirsten Ritschel"],
+]
+
+SIGNATURES = [
+    ["Contributor Name", "Created Time Stamp", "Last Active", "Status", "Digital Signature"],
+    ["Gary Teh", "", "", "ACTIVE", GOV_KEY],
+    ["Paloma Ruiz", "", "", "ACTIVE", MGR_KEY],
+    ["Sophia Truesight", "", "", "ACTIVE", BOT_KEY],
+    ["Retired Signer", "", "", "INACTIVE", STALE_KEY],
+]
+
+MINIMAL_GOVERNORS = [["Number of Governor Positions", "10"], ["Gary Teh"], ["Jacob Nelan"]]
+
+
+class AuthBook:
+    """Just the two Main Ledger tabs ``authorize`` reads -- keyed by tab name."""
+
+    quoted_prefix = staticmethod(lambda tab: f"'{tab}'")
+
+    def __init__(self, governors=None, signatures=None):
+        self.tabs = {
+            "Governors": GOVERNORS if governors is None else governors,
+            "Contributors Digital Signatures": SIGNATURES if signatures is None else signatures,
+        }
+        self.reads: list = []
+
+    def get_values(self, sid, rng):
+        assert sid == im.MAIN_LEDGER_ID, sid
+        tab, a1 = rng.split("!")
+        tab = tab.strip("'")
+        rows = self.tabs[tab]
+        self.reads.append((tab, a1))
+        return [[row[0] if row else ""] for row in rows] if a1.endswith(":A") else rows
+
+
+def auth_ctx(contribution, manager="Kirsten Ritschel", **kw):
+    return im.authorize(
+        chat_row(contribution=contribution, is_governor="", is_sentinel=""),
+        contribution,
+        manager,
+    )
+
+
+def test_authorize_accepts_the_chat_log_governor_flag(fake):
+    allowed, reason = im.authorize(chat_row(), MESSAGE, "Kirsten Ritschel")
+    assert allowed is True
+    assert reason == "chat log Is Governor = YES"
+
+
+def test_authorize_accepts_the_sentinel_flag(fake):
+    allowed, reason = im.authorize(
+        chat_row(is_governor="", is_sentinel="TRUE"), MESSAGE, "Kirsten Ritschel"
+    )
+    assert allowed is True
+    assert reason == "chat log Is Sentinel = TRUE"
+
+
+def test_authorize_refuses_a_body_with_no_signature(fake):
+    allowed, reason = im.authorize(
+        chat_row(is_governor="", is_sentinel=""), MESSAGE, "Kirsten Ritschel"
+    )
+    assert allowed is False
+    assert reason == "no digital signature in the contribution"
+
+
+def test_authorize_accepts_a_governor_signed_movement(monkeypatch):
+    book = AuthBook()
+    monkeypatch.setattr(im, "sheets", book)
+    allowed, reason = auth_ctx(SIGNED, manager="Somebody Else")
+    assert allowed is True
+    assert reason == "Gary Teh is a registered governor"
+    assert ("Governors", "A:A") in book.reads
+    assert ("Contributors Digital Signatures", "A:E") in book.reads
+
+
+def test_authorize_accepts_the_warehouse_manager_signing_for_itself(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    allowed, reason = auth_ctx(signed(MGR_KEY), manager="Paloma Ruiz")
+    assert allowed is True
+    assert reason == "Paloma Ruiz signed as the warehouse manager"
+
+
+def test_authorize_accepts_a_trusted_agent_approved_by_a_governor(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    allowed, reason = auth_ctx(APPROVED_BY_GOVERNOR, manager="Kirsten Ritschel")
+    assert allowed is True
+    assert reason == "trusted agent Sophia Truesight approved by Gary Teh"
+
+
+def test_authorize_refuses_a_trusted_agent_with_no_approval(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    allowed, reason = auth_ctx(signed(BOT_KEY), manager="Kirsten Ritschel")
+    assert allowed is False
+    assert reason == (
+        "Sophia Truesight is not a governor, the manager, or an approved trusted agent"
+    )
+
+
+def test_authorize_refuses_a_trusted_agent_approved_by_a_non_governor(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    allowed, reason = auth_ctx(APPROVED_BY_NOBODY, manager="Kirsten Ritschel")
+    assert allowed is False
+    assert reason == (
+        "Sophia Truesight is not a governor, the manager, or an approved trusted agent"
+    )
+
+
+def test_authorize_refuses_an_unknown_signature(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    body = MESSAGE + "\nMy Digital Signature: " + NOBODY_KEY
+    allowed, reason = auth_ctx(body)
+    assert allowed is False
+    assert reason == "signature does not match an ACTIVE contributor"
+
+
+def test_authorize_refuses_a_retired_signing_key(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    body = MESSAGE + "\nMy Digital Signature: " + STALE_KEY
+    allowed, reason = auth_ctx(body)
+    assert allowed is False
+    assert reason == "signature does not match an ACTIVE contributor"
+
+
+def test_governor_names_ignores_the_banner_rows_above_the_header(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    names = im._governor_names()
+    assert names == {"gary teh", "jacob nelan", "kirsten ritschel"}
+
+
+def test_governor_names_falls_back_to_every_row_when_the_header_is_renamed(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook(governors=MINIMAL_GOVERNORS))
+    assert im._governor_names() == {"number of governor positions", "gary teh", "jacob nelan"}
+
+
+def test_extract_public_key_handles_a_missing_or_unsigned_body():
+    assert im.extract_public_key(None) is None
+    assert im.extract_public_key("") is None
+    assert im.extract_public_key(MESSAGE) is None
+    assert im.extract_public_key(SIGNED) == GOV_KEY
+
+
+def test_handle_refuses_an_unauthorized_movement(fake):
+    fake.chat = [chat_row(contribution=MESSAGE, is_governor="", is_sentinel="")]
+    with pytest.raises(im.InventoryMovementSkip) as exc:
+        im.handle(ctx())
+    assert str(exc.value) == "unauthorized: no digital signature in the contribution"
+    assert fake.updates == []
+
+
+def test_governor_names_is_empty_when_the_roster_has_no_entries(monkeypatch):
+    """The header is the last row: no governor names, and no crash."""
+    monkeypatch.setattr(im, "sheets", AuthBook(governors=[["Governor"]]))
+    assert im._governor_names() == set()
+
+
+def test_signer_name_is_none_when_only_the_header_row_exists(monkeypatch):
+    monkeypatch.setattr(im, "sheets", AuthBook(signatures=SIGNATURES[:1]))
+    assert im._signer_name(GOV_KEY) is None
+
+
+def test_authorize_refuses_another_members_inventory(monkeypatch):
+    """Governor ruling 2026-12-22: a non-governor may move ONLY what they manage.
+
+    Paloma Ruiz holds an ACTIVE signing key but is not a governor, not a sentinel,
+    and the row's Manager Name is Kirsten Ritschel -- so this is somebody else's
+    inventory and it must be refused before any ledger leg is written.
+    """
+    monkeypatch.setattr(im, "sheets", AuthBook())
+    allowed, reason = auth_ctx(signed(MGR_KEY), manager="Kirsten Ritschel")
+    assert allowed is False
+    assert reason == ("Paloma Ruiz is not a governor, the manager, or an approved trusted agent")
+    # the manager's own name on the row is what would have let it through
+    allowed_own, reason_own = auth_ctx(signed(MGR_KEY), manager="Paloma Ruiz")
+    assert allowed_own is True
+    assert reason_own == "Paloma Ruiz signed as the warehouse manager"

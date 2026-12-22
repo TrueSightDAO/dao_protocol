@@ -88,6 +88,8 @@ CHAT_MESSAGE_ID = 3  # D
 CHAT_CONTRIBUTOR = 4  # E
 CHAT_CONTRIBUTION = 6  # G
 CHAT_STATUS_DATE = 11  # L
+CHAT_IS_GOVERNOR = 18  # S  YES = global ledger authority (Edgar)
+CHAT_IS_SENTINEL = 19  # T  TRUE = AI agent, governor-equivalent (Edgar)
 
 _NUMBER = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)")
 
@@ -454,6 +456,132 @@ def release(meta: IntakeMeta) -> None:
     )
 
 
+# --- authorization (port of inventoryMovementStatusFromTelegramRow_ L179-205) --
+
+GOVERNORS_TAB = "Governors"
+SIGNATURES_TAB = "Contributors Digital Signatures"
+SIG_NAME = 0  # A  Contributor Name
+SIG_STATUS = 3  # D  Status
+SIG_KEY = 4  # E  Digital Signature
+GOVERNOR_HEADER = "governor"
+
+# The script's TRUSTED_AGENTS, lowercased -- compared through _norm_auth_name.
+TRUSTED_AGENTS = frozenset(
+    {"autopilot@agroverse.shop", "admin+sophia@truesight.me", "sophia truesight"}
+)
+
+# /My Digital Signature:\s*([\s\S]*?)(?:\n\s*Request Transaction ID:|This submission
+#  was generated using|$)/i  -- the DApp submit block, PEM or raw SPKI.
+_SIGNATURE_RE = re.compile(
+    r"My Digital Signature:\s*([\s\S]*?)"
+    r"(?:\n\s*Request Transaction ID:|This submission was generated using|$)",
+    re.IGNORECASE,
+)
+
+
+def _norm_auth_name(name: object) -> str:
+    """``normalizeAuthName_``: trim, collapse whitespace runs, lowercase."""
+    return re.sub(r"\s+", " ", str(name if name is not None else "").strip()).lower()
+
+
+def _auth_names_match(a: object, b: object) -> bool:
+    """``authNamesMatch_``: equal after normalisation -- and never on empty."""
+    left = _norm_auth_name(a)
+    return left != "" and left == _norm_auth_name(b)
+
+
+def _governor_names() -> set[str]:
+    """Normalised col-A names of the ``Governors`` tab, below its header row.
+
+    The script scans every row, banner included, so its own header text ("Board
+    of Governors") counts as a governor. Reading only below the ``Governor``
+    header cannot accept a name the script would refuse -- it only ever tightens.
+    """
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(GOVERNORS_TAB)}!A:A")
+    header_at = next(
+        (i for i, row in enumerate(rows) if _norm_auth_name(_chat_cell(row, 0)) == GOVERNOR_HEADER),
+        None,
+    )
+    body = rows if header_at is None else rows[header_at + 1 :]
+    names: set[str] = set()
+    for row in body:
+        name = _norm_auth_name(_chat_cell(row, 0))
+        if name:
+            names.add(name)
+    return names
+
+
+def extract_public_key(contribution: str | None) -> str | None:
+    """``extractPublicKeyFromSignedContribution_``: the signature block, verbatim."""
+    if not contribution or not isinstance(contribution, str):
+        return None
+    match = _SIGNATURE_RE.search(contribution)
+    return match.group(1).strip() if match else None
+
+
+def _signer_name(digital_signature: str) -> str | None:
+    """``findContributorNameByDigitalSignature_``: col A of the ACTIVE match.
+
+    A key that matches a non-ACTIVE row resolves to nobody -- the script returns
+    an error there rather than the name, so a retired key cannot authorize.
+    """
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(SIGNATURES_TAB)}!A:E")
+    wanted = str(digital_signature).strip()
+    for row in rows[1:]:  # row 1 is the header
+        key = str(_chat_cell(row, SIG_KEY)).strip()
+        if key and key == wanted:
+            status = str(_chat_cell(row, SIG_STATUS)).strip().upper()
+            if status == "ACTIVE":
+                return str(_chat_cell(row, SIG_NAME))
+            return None
+    return None
+
+
+def _approved_by(contribution: str) -> str | None:
+    """``extractApprovedBy_``: the ``- Approved By:`` line, if there is one."""
+    for line in contribution.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("- Approved By:"):
+            return stripped.replace("- Approved By:", "").strip()
+    return None
+
+
+def authorize(chat_row: list, contribution: str, manager_name: str | None) -> tuple[bool, str]:
+    """May this movement be recorded? Governor ruling of 2026-12-22, verbatim:
+
+        "a GOVERNOR or SENTINEL may move anybody's inventory. Every other member may
+        move ONLY inventory they manage: the signer's contributor name must equal
+        the row's Manager Name. Anything else -> status 'unauthorized', no ledger
+        legs written. Keep the trusted-agent path only when the 'Approved by' is a
+        governor (that is a governor's authority); otherwise refuse."
+
+    So the accept paths, in the script's order (``inventoryMovementStatusFromTelegramRow_
+    L179-205``): the chat-log governor flag, the sentinel flag, an ACTIVE signer who is
+    a registered governor, an ACTIVE signer whose name equals the row's Manager Name,
+    and a trusted agent whose ``- Approved By:`` names a governor. Anything else is
+    the script's ``unauthorized`` -- refused before any ledger leg is written.
+    """
+    if str(_chat_cell(chat_row, CHAT_IS_GOVERNOR)).strip().upper() == "YES":
+        return True, "chat log Is Governor = YES"
+    if str(_chat_cell(chat_row, CHAT_IS_SENTINEL)).strip().upper() == "TRUE":
+        return True, "chat log Is Sentinel = TRUE"
+    key = extract_public_key(contribution)
+    if not key:
+        return False, "no digital signature in the contribution"
+    signer = _signer_name(key)
+    if not signer:
+        return False, "signature does not match an ACTIVE contributor"
+    if _norm_auth_name(signer) in _governor_names():
+        return True, f"{signer} is a registered governor"
+    if _auth_names_match(signer, manager_name):
+        return True, f"{signer} signed as the warehouse manager"
+    if _norm_auth_name(signer) in TRUSTED_AGENTS:
+        approved = _approved_by(contribution)
+        if approved and _norm_auth_name(approved.split("|")[0]) in _governor_names():
+            return True, f"trusted agent {signer} approved by {approved.split('|')[0].strip()}"
+    return False, f"{signer} is not a governor, the manager, or an approved trusted agent"
+
+
 def handle(ctx: NativeContext) -> Plan:
     """Complete the claimed ``Inventory Movement`` row from the intake row's content."""
     if ctx.intake is None:
@@ -469,6 +597,9 @@ def handle(ctx: NativeContext) -> Plan:
     report = parse(contribution)
     if report.error:
         raise InventoryMovementSkip(report.error)
+    allowed, auth_reason = authorize(chat_row, contribution, report.manager_name)
+    if not allowed:
+        raise InventoryMovementSkip(f"unauthorized: {auth_reason}")
     ledger = resolve_ledger(report.currency, ledger_catalog(), report.ledger_prefix)
     if ledger.error:
         raise InventoryMovementSkip(f"routing guard: {ledger.error}")
