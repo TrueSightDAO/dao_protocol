@@ -27,12 +27,12 @@ reject a value; where strict is unset -- the live state of the main ledger's
 value is only logged as a warning. A strict rule that would reject the row
 refuses the whole event with a 'REFUSED: ...' audit row and no ledger leg.
 
-PARITY GAPS deliberately NOT ported in this PR (both are writes the receipt text
-cannot derive on its own):
-  * ``fillEmptyCurrencyCells_`` -- col D/E fill-through on an existing
-    Currencies row;
-  * ``sortCurrencies_`` -- the GAS cron re-sorts the Currencies tab; a native
-    writer only appends.
+The last two GAS extras are ported here too: ``fillEmptyCurrencyCells_`` (fill an
+existing Currencies row's EMPTY col D / col E from the receipt's Product Image /
+Landing Page labels, never clobbering) and ``sortCurrencies_`` (re-sort the tab by
+col A after a new rate row). One deliberate difference: the sort rewrites the sorted
+VALUES block, because this client has no Sheets sort primitive -- the net effect of
+``getRange(2,1,lastRow-1,lastCol).sort(1)`` on a values-only tab.
 """
 
 from __future__ import annotations
@@ -58,6 +58,12 @@ CHAT_LOGS_TAB = "Telegram Chat Logs"
 AUDIT_TAB = "Asset Receipts"
 CURRENCIES_TAB = "Currencies"
 OFFCHAIN_TAB = "offchain transactions"
+
+# Code.gs fillEmptyCurrencyCells_: receipt label -> Currencies column number.
+CURRENCIES_FILL_COLUMNS: tuple[tuple[str, int], ...] = (
+    ("product_image", 4),  # D  Product Image
+    ("landing_page", 5),  # E  landing_page
+)
 
 CLAIMED_MARK = "CLAIMED: Edgar native (KAN-305)"
 RELEASED_MARK = "RELEASED to Apps Script (KAN-305)"
@@ -297,9 +303,96 @@ def _tab_rows(tab: str) -> list:
     return sheets.get_values(MAIN_LEDGER_ID, f"{_q(tab)}!A:Z") or []
 
 
-def currency_names() -> set[str]:
-    """Case-folded names on the Currencies tab (col A) -- "does it exist yet?"."""
-    return {_cell(row, 0).casefold() for row in _tab_rows(CURRENCIES_TAB) if _cell(row, 0)}
+def currency_row_index(currency: str) -> int | None:
+    """1-based Currencies row whose col A is EXACTLY ``currency`` (Code.gs:293).
+
+    Exact trimmed match, header skipped -- GAS's findCurrencyRow_ does not case-fold,
+    and neither does this (a renamed currency is a NEW currency, not the old row).
+    """
+    want = str(currency or "").strip()
+    if not want:
+        return None
+    for i, row in enumerate(_tab_rows(CURRENCIES_TAB)):
+        if i and _cell(row, 0) == want:
+            return i + 1
+    return None
+
+
+def _col_letter(index: int) -> str:
+    """1-based column number -> sheet letter (1 -> A, 27 -> AA)."""
+    letters = ""
+    while index > 0:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def _last_used_col(row: list) -> int:
+    """1-based index of the row's last non-empty cell (1 when the row is blank)."""
+    for idx in range(len(row) - 1, -1, -1):
+        if _cell(row, idx):
+            return idx + 1
+    return 1
+
+
+def fill_empty_currency_cells(event: Event, row: int) -> dict[int, str]:
+    """Code.gs ``fillEmptyCurrencyCells_`` (:314) -- fill EMPTY col D / col E only.
+
+    Runs against an EXISTING Currencies row (the GAS cron runs as owner and can write
+    the protected area legitimately); a populated cell is never overwritten. A skipped
+    column is deliberately silent -- only writes are logged.
+    """
+    if not row:
+        return {}
+    wanted = [
+        (col, str(getattr(event, field_name) or "").strip())
+        for field_name, col in CURRENCIES_FILL_COLUMNS
+    ]
+    wanted = [(col, value) for col, value in wanted if value]
+    if not wanted:
+        return {}
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A{row}:E{row}") or []
+    existing = rows[0] if rows else []
+    return {col: value for col, value in wanted if not _cell(existing, col - 1)}
+
+
+def sort_currencies() -> int:
+    """Code.gs ``sortCurrencies_`` (:303) -- re-sort the Currencies block by col A.
+
+    Returns the number of data rows rewritten (0 = nothing to do). Blank rows are not
+    part of the sorted block (GAS's getLastRow() excludes them too), so only the
+    populated rows are rewritten, in column-A order.
+    """
+    data = [
+        row for row in _tab_rows(CURRENCIES_TAB)[1:] if any(_cell(row, i) for i in range(len(row)))
+    ]
+    if len(data) < 2:
+        return 0
+    ordered = sorted(data, key=lambda row: (_cell(row, 0).casefold(), _cell(row, 0)))
+    if ordered == data:
+        return 0
+    width = max(_last_used_col(row) for row in data)
+    values = [list(row)[:width] for row in ordered]
+    for row in values:
+        row.extend([""] * (width - len(row)))
+    sheets.batch_update(
+        MAIN_LEDGER_ID,
+        [
+            {
+                "range": f"{_q(CURRENCIES_TAB)}!A2:{_col_letter(width)}{1 + len(values)}",
+                "values": values,
+            }
+        ],
+    )
+    return len(values)
+
+
+def _fill_payload(row: int, cells: dict[int, str]) -> list[dict]:
+    """One batch_update item per cell -- a single round trip for the whole fill."""
+    return [
+        {"range": f"{_q(CURRENCIES_TAB)}!{_col_letter(col)}{row}", "values": [[value]]}
+        for col, value in sorted(cells.items())
+    ]
 
 
 # ------------------------------------------ ledger append eligibility (2026-12-21 lesson)
@@ -433,6 +526,9 @@ class Plan:
     audit_row: list = field(default_factory=list)
     offchain_row: list = field(default_factory=list)
     currency_rate_row: list = field(default_factory=list)
+    currency_sort: bool = False
+    currency_fill_row: int = 0
+    currency_fill_cells: dict = field(default_factory=dict)
     refused: list = field(default_factory=list)
     notes: list = field(default_factory=list)
 
@@ -485,12 +581,22 @@ def build_plan(event: Event, update_id: str, now: str, rules: dict | None = None
         plan.audit_row = _audit(plan, now, "REFUSED: " + plan.reason)
         return plan
     plan.unit_cost = unit_cost_for(update_id, event, quantity)
+    currency_row = currency_row_index(event.currency)
     if is_test_currency(event.currency):
         plan.notes.append(
             f"QA GUARD: skipped Currencies rate row for test currency {event.currency!r}"
         )
-    elif event.currency.casefold() not in currency_names():
+    elif currency_row is None:
         plan.currency_rate_row = [event.currency, plan.unit_cost]
+        plan.currency_sort = True  # Code.gs:185, right after the append
+    else:
+        plan.currency_fill_row = currency_row
+        plan.currency_fill_cells = fill_empty_currency_cells(event, currency_row)
+        for col in sorted(plan.currency_fill_cells):
+            plan.notes.append(
+                f"Currencies fill-through: wrote col {_col_letter(col)} on existing row "
+                f"{currency_row}"
+            )
     plan.offchain_row_number = _next_offchain_row()
     plan.offchain_row = [
         now,
@@ -556,6 +662,12 @@ def handle(ctx: NativeContext) -> Plan:
         _write_audit(plan)
     if plan.currency_rate_row:
         sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A:B", plan.currency_rate_row)
+    if plan.currency_sort:
+        sort_currencies()
+    if plan.currency_fill_cells:
+        sheets.batch_update(
+            MAIN_LEDGER_ID, _fill_payload(plan.currency_fill_row, plan.currency_fill_cells)
+        )
     if plan.offchain_row:
         sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(OFFCHAIN_TAB)}!A:G", plan.offchain_row)
     for note in plan.notes:

@@ -96,11 +96,14 @@ class FakeSheets:
             m = _A1.match(a1)
             c1 = _ci(m.group(1))
             r1 = int(m.group(2)) if m.group(2) else 1
-            row = rows[r1 - 1]
-            for offset, value in enumerate(item["values"][0]):
-                while len(row) <= c1 - 1 + offset:
-                    row.append("")
-                row[c1 - 1 + offset] = value
+            for r_off, values_row in enumerate(item["values"]):
+                while len(rows) < r1 + r_off:
+                    rows.append([])
+                row = rows[r1 - 1 + r_off]
+                for offset, value in enumerate(values_row):
+                    while len(row) <= c1 - 1 + offset:
+                        row.append("")
+                    row[c1 - 1 + offset] = value
 
 
 CONTRIBUTORS_TAB = "Contributors contact information"
@@ -642,12 +645,15 @@ def test_parse_reads_the_product_image_and_landing_page_labels():
     assert event.landing_page == "https://lp.example/beans"
 
 
-def test_currency_names_is_case_folded_and_skips_a_row_with_no_name():
+def test_currency_row_index_is_an_exact_match_and_skips_the_header():
     # CURRENCIES_ROWS carries an ["", "Orphan State Asset", "Live"] row: no name -> no entry.
-    names = ar.currency_names()
-    assert {"cacao beans", "archived asset"} <= names
-    assert "" not in names
-    assert "orphan state asset" not in " ".join(names)
+    assert ar.currency_row_index("Cacao Beans") == 2
+    assert ar.currency_row_index("  Cacao Beans  ") == 2  # trimmed
+    assert ar.currency_row_index("cacao beans") is None  # NOT case-folded (GAS parity)
+    assert ar.currency_row_index("Currency") is None  # the header is not a data row
+    assert ar.currency_row_index("") is None
+    assert ar.currency_row_index(None) is None
+    assert ar.currency_row_index("Nope") is None
 
 
 def test_handle_with_no_audit_row_writes_nothing(monkeypatch):
@@ -827,3 +833,146 @@ def test_build_plan_falls_back_to_the_landed_cost_when_no_contribution_pairs(mon
     plan = ar.build_plan(event, "Edgar_r1", "2026-12-21T00:00:00Z")
     assert plan.unit_cost == 9.99
     assert plan.currency_rate_row == ["Fresh Asset", 9.99]
+
+
+# ------------- B4: fillEmptyCurrencyCells_ + sortCurrencies_
+def test_col_letter_covers_single_double_and_rollover_columns():
+    assert ar._col_letter(1) == "A"
+    assert ar._col_letter(5) == "E"
+    assert ar._col_letter(26) == "Z"
+    assert ar._col_letter(27) == "AA"
+    assert ar._col_letter(52) == "AZ"
+
+
+def test_last_used_col_ignores_trailing_blanks_and_defaults_to_one():
+    assert ar._last_used_col(["a", "b", "", ""]) == 2
+    assert ar._last_used_col(["", "", ""]) == 1
+    assert ar._last_used_col([]) == 1
+
+
+def test_fill_empty_currency_cells_writes_both_empty_labels():
+    event = ar.parse(RECEIPT)
+    cells = ar.fill_empty_currency_cells(event, 2)  # Cacao Beans row: D and E empty
+    assert cells == {4: "https://img.example/x.jpg", 5: "https://agroverse.shop/x"}
+
+
+def test_fill_empty_currency_cells_never_overwrites_a_populated_cell(monkeypatch):
+    currencies = [
+        ["Currency", "Price in USD", "State"],
+        ["Cacao Beans", "5", "Active", "https://already.png", ""],
+    ]
+    _with_tabs(monkeypatch, currencies=currencies)
+    event = ar.parse(RECEIPT)
+    assert ar.fill_empty_currency_cells(event, 2) == {5: "https://agroverse.shop/x"}
+
+
+def test_fill_empty_currency_cells_needs_a_row_and_a_label():
+    assert ar.fill_empty_currency_cells(ar.parse(RECEIPT), 0) == {}
+    bare = ar.parse("[ASSET RECEIPT EVENT]\n- Currency: X\n")
+    assert ar.fill_empty_currency_cells(bare, 2) == {}
+
+
+def test_fill_empty_currency_cells_tolerates_a_row_the_read_did_not_return(monkeypatch):
+    fs = FakeSheets({})
+    monkeypatch.setattr(ar.sheets, "get_values", lambda *a, **k: [])
+    assert ar.fill_empty_currency_cells(ar.parse(RECEIPT), 2) == {
+        4: "https://img.example/x.jpg",
+        5: "https://agroverse.shop/x",
+    }
+    assert fs.appends == []
+
+
+def test_sort_currencies_rewrites_an_out_of_order_block(monkeypatch):
+    currencies = [
+        ["Currency", "Price in USD", "State"],
+        ["Zzz Asset", "1", "Active"],
+        ["Alpha Asset", "2", "Active"],
+    ]
+    fs = _with_tabs(monkeypatch, currencies=currencies)
+    assert ar.sort_currencies() == 2
+    assert fs.tabs[(MAIN, ar.CURRENCIES_TAB)][1][0] == "Alpha Asset"
+    assert fs.tabs[(MAIN, ar.CURRENCIES_TAB)][2][0] == "Zzz Asset"
+    assert fs.updates[-1][1][0]["range"].startswith(f"{ar._q(ar.CURRENCIES_TAB)}!A2:")
+
+
+def test_sort_currencies_is_a_no_op_when_already_sorted(monkeypatch):
+    currencies = [
+        ["Currency", "Price in USD", "State"],
+        ["Alpha Asset", "2", "Active"],
+        ["Zzz Asset", "1", "Active"],
+    ]
+    fs = _with_tabs(monkeypatch, currencies=currencies)
+    assert ar.sort_currencies() == 0
+    assert fs.updates == []
+
+
+def test_sort_currencies_needs_two_data_rows(monkeypatch):
+    currencies = [["Currency", "Price"], ["Only Asset", "1"]]
+    fs = _with_tabs(monkeypatch, currencies=currencies)
+    assert ar.sort_currencies() == 0
+    assert fs.updates == []
+
+
+def test_sort_currencies_sorts_case_insensitively(monkeypatch):
+    currencies = [
+        ["Currency", "Price"],
+        ["beta", "1"],
+        ["Alpha", "2"],
+    ]
+    fs = _with_tabs(monkeypatch, currencies=currencies)
+    assert ar.sort_currencies() == 2
+    assert [r[0] for r in fs.tabs[(MAIN, ar.CURRENCIES_TAB)][1:]] == ["Alpha", "beta"]
+
+
+def test_build_plan_asks_for_a_sort_when_it_appends_a_rate_row(monkeypatch):
+    monkeypatch.setattr(ar, "find_paired_contribution_unit_cost", lambda *a: None)
+    event = ar.parse(RECEIPT_ROW_TEXT)  # "Fresh Asset" is not on the Currencies tab
+    plan = ar.build_plan(event, "Edgar_s1", "2026-12-21T00:00:00Z")
+    assert plan.currency_rate_row == ["Fresh Asset", 9.99]
+    assert plan.currency_sort is True
+    assert plan.currency_fill_cells == {}
+    assert plan.currency_fill_row == 0
+
+
+def test_build_plan_plans_the_fill_through_for_an_existing_currency():
+    event = ar.parse(RECEIPT)  # "Cacao Beans" already has a row, D and E empty
+    plan = ar.build_plan(event, "Edgar_f1", "2026-12-21T00:00:00Z")
+    assert plan.currency_rate_row == []
+    assert plan.currency_sort is False
+    assert plan.currency_fill_row == 2
+    assert plan.currency_fill_cells == {
+        4: "https://img.example/x.jpg",
+        5: "https://agroverse.shop/x",
+    }
+    assert any("fill-through" in note for note in plan.notes)
+
+
+def test_fill_payload_is_one_item_per_cell():
+    payload = ar._fill_payload(2, {4: "img", 5: "lp"})
+    assert payload == [
+        {"range": f"{ar._q(ar.CURRENCIES_TAB)}!D2", "values": [["img"]]},
+        {"range": f"{ar._q(ar.CURRENCIES_TAB)}!E2", "values": [["lp"]]},
+    ]
+
+
+def test_handle_sorts_after_appending_a_new_rate_row(monkeypatch):
+    monkeypatch.setattr(ar, "find_paired_contribution_unit_cost", lambda *a: None)
+    currencies = [
+        ["Currency", "Price in USD", "State"],
+        ["Zzz Asset", "1", "Active"],
+        ["Cacao Beans", "5", "Active"],
+    ]
+    fs = _with_tabs(monkeypatch=monkeypatch, currencies=currencies)
+    plan = ar.handle(_ctx(RECEIPT_ROW_TEXT))
+    assert plan.currency_rate_row[0] == "Fresh Asset"
+    names = [r[0] for r in fs.tabs[(MAIN, ar.CURRENCIES_TAB)][1:]]
+    assert names == sorted(names, key=str.casefold)
+
+
+def test_handle_applies_the_fill_through_on_an_existing_currency():
+    plan = ar.handle(_ctx(RECEIPT))
+    assert plan.currency_fill_cells
+    row = plan.currency_fill_row
+    tab = FAKE.s.tabs[(MAIN, ar.CURRENCIES_TAB)]
+    assert tab[row - 1][3] == "https://img.example/x.jpg"
+    assert tab[row - 1][4] == "https://agroverse.shop/x"
