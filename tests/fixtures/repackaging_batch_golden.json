@@ -1,0 +1,443 @@
+[
+ {
+  "request_id": "67c88267-b41c-4eab-8ef5-d5be48854d65",
+  "data": {
+   "schema_version": 2,
+   "request_id": "67c88267-b41c-4eab-8ef5-d5be48854d65",
+   "client_generated_at": "2026-04-19T04:41:11.146Z",
+   "holder": {
+    "key": "Matheus%20Reis",
+    "label": "Matheus Reis"
+   },
+   "contributor": {
+    "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA+CLpdqoO1JQKXNJIWuQfbGv4fkHVulzFlpVTmx5MSRHBaMiA07bouboU7p5j8/KR8tslZ08J88eJV3oRjTLgbdHcDtAERmv/5FSPP36NSYbBMJ30L0Cz4jc0s/hN8aOiyq711cY0aeKyUhZiryx0VkrC25O/lhJAGburnrUrq6MSPMBen45xeV6OxDhWdKtZdkh+tYcg/Oe+jl7AszrVa954N99PjYy0MGYgnoMh9cddrD5BcjXexLP21SILkjgzZYfTAMnw/MeJEryyuc7g7vwsWSin2KB+/nY/E+RNDSHLZMqRkh3mI2ovNXCbnc659gAlQBmYnQvn0IN7Iu+EDQIDAQAB",
+    "name": "Gary Teh"
+   },
+   "inputs": [
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "[AGL13] Cacao Almonds KG from Vivi's farm - AGL13",
+     "quantity": 1,
+     "unit_cost_usd": 7.8,
+     "extended_cost_usd": 7.8
+    },
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "Ceremonial Cacao Kraft Pouch - 20250219006",
+     "quantity": 5,
+     "unit_cost_usd": 0.6754468485418627,
+     "extended_cost_usd": 3.377234242709313
+    }
+   ],
+   "outputs": [
+    {
+     "label": "Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006",
+     "suggested_currency": "Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006 | 20260418",
+     "units": 5,
+     "unit_kind": "each",
+     "unit_custom": null,
+     "weight_per_unit_grams": 200,
+     "weight_display": {
+      "amount": 200,
+      "unit": "g"
+     },
+     "total_weight_grams": 1000,
+     "unit_cost_usd": 2.2354468485418626,
+     "line_total_usd": 11.177234242709313
+    }
+   ],
+   "totals": {
+    "inputs_subtotal_usd": 11.177234242709313,
+    "grand_total_usd": 11.177234242709313,
+    "total_output_weight_grams": 1000,
+    "cost_per_gram_usd": 0.011177234242709312
+   }
+  },
+  "iso": "2026-04-19T20:37:22.126Z",
+  "composition_file": "{\n  \"schema_version\": 2,\n  \"request_id\": \"67c88267-b41c-4eab-8ef5-d5be48854d65\",\n  \"generated_at\": \"2026-04-19T20:37:22.126Z\",\n  \"source\": \"repackaging_currency_ingest\",\n  \"event\": \"repackaging_batch_creation\",\n  \"holder\": {\n    \"key\": null,\n    \"label\": null\n  },\n  \"inputs\": [\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"[AGL13] Cacao Almonds KG from Vivi's farm - AGL13\",\n      \"quantity\": 1,\n      \"unit_cost_usd\": 7.8,\n      \"extended_cost_usd\": 7.8\n    },\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"Ceremonial Cacao Kraft Pouch - 20250219006\",\n      \"quantity\": 5,\n      \"unit_cost_usd\": 0.6754468485418627,\n      \"extended_cost_usd\": 3.377234242709313\n    }\n  ],\n  \"outputs\": [\n    {\n      \"label\": \"Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006\",\n      \"suggested_currency\": \"Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006 | 20260418\",\n      \"units\": 5,\n      \"unit_kind\": \"each\",\n      \"unit_custom\": null,\n      \"weight_per_unit_grams\": 200,\n      \"weight_display\": {\n        \"amount\": 200,\n        \"unit\": \"g\"\n      },\n      \"total_weight_grams\": 1000,\n      \"unit_cost_usd\": 2.2354468485418626,\n      \"line_total_usd\": 11.177234242709313\n    }\n  ],\n  \"totals\": {\n    \"inputs_subtotal_usd\": 11.177234242709313,\n    \"grand_total_usd\": 11.177234242709313,\n    \"total_output_weight_grams\": 1000,\n    \"cost_per_gram_usd\": 0.011177234242709312\n  },\n  \"raw_request_text\": null,\n  \"client\": {\n    \"client_generated_at\": \"2026-04-19T04:41:11.146Z\"\n  }\n}",
+  "currency_creation_rows": [
+   [
+    "2026-04-19T20:37:22.126Z",
+    "67c88267-b41c-4eab-8ef5-d5be48854d65#0",
+    "Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006 | 20260418",
+    2.2354468485418626,
+    "",
+    "{\"request_id\":\"67c88267-b41c-4eab-8ef5-d5be48854d65\",\"output_index\":0,\"output\":{\"label\":\"Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006\",\"suggested_currency\":\"Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006 | 20260418\",\"units\":5,\"unit_kind\":\"each\",\"unit_custom\":null,\"weight_per_unit_grams\":200,\"weight_display\":{\"amount\":200,\"unit\":\"g\"},\"total_weight_grams\":1000,\"unit_cost_usd\":2.2354468485418626,\"line_total_usd\":11.177234242709313},\"holder\":{\"key\":null,\"label\":null},\"totals\":{\"inputs_subtotal_usd\":11.177234242709313,\"grand_total_usd\":11.177234242709313,\"total_output_weight_grams\":1000,\"cost_per_gram_usd\":0.011177234242709312}}"
+   ]
+  ],
+  "currencies_rows": [
+   [
+    "Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006 | 20260418",
+    2.2354468485418626,
+    "[67c88267-b41c-4eab-8ef5-d5be48854d65] 2026-04-19T20:37:22.126Z\nHolder: (unset)\n\nInputs:\n- [AGL13] Cacao Almonds KG from Vivi's farm - AGL13 (1 × $7.8000 = $7.8000)\n- Ceremonial Cacao Kraft Pouch - 20250219006 (5 × $0.6754 = $3.3772)\nInputs total: $11.1772\n\nOutputs:\n- Cacao Almonds Vivi - AGL13 | Ceremonial Cacao Kraft Pouch - 20250219006 | 20260418 (5 × 200 g → $2.2354/unit, line $11.1772)\nTotal finished weight: 1.00 kg\nCost per gram: $0.011177",
+    "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/67c88267-b41c-4eab-8ef5-d5be48854d65.json"
+   ]
+  ]
+ },
+ {
+  "request_id": "9e969d3f-8cd9-40a1-b456-3a8a7189adc2",
+  "data": {
+   "request_id": "9e969d3f-8cd9-40a1-b456-3a8a7189adc2",
+   "holder_label": "Kirsten Ritschel",
+   "holder_key": null,
+   "inputs": [
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "8 Ounce Package Kraft Pouch - Ilheus, Brazil 2024 + 047-3175-3223 - San Francisco",
+     "quantity": 8,
+     "unit_cost_usd": 10.51,
+     "extended_cost_usd": 84.08
+    },
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "Coopercabruca Cacao Butter (KG) + 047-3175-3223 - San Francisco",
+     "quantity": 0.1,
+     "unit_cost_usd": 34.4,
+     "extended_cost_usd": 3.44
+    },
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "Joyberg kraft cash envelope 6.5x3.2in (per piece, Amazon 111-2611520-6121033)",
+     "quantity": 42,
+     "unit_cost_usd": 0.0705,
+     "extended_cost_usd": 2.961
+    },
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "Sticker Mule 4x2in custom rectangle label (per piece, order R384751187)",
+     "quantity": 42,
+     "unit_cost_usd": 0.554,
+     "extended_cost_usd": 23.268
+    }
+   ],
+   "outputs": [
+    {
+     "label": "Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN",
+     "suggested_currency": "Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN",
+     "units": 42,
+     "unit_kind": "each",
+     "unit_custom": null,
+     "weight_per_unit_grams": 50,
+     "weight_display": {
+      "amount": 50,
+      "unit": "g"
+     },
+     "total_weight_grams": 2100,
+     "unit_cost_usd": 2.70831,
+     "line_total_usd": 113.74902
+    }
+   ],
+   "totals": {
+    "inputs_subtotal_usd": 113.749,
+    "grand_total_usd": 113.749,
+    "total_output_weight_grams": 2100,
+    "cost_per_gram_usd": 0.054166190476
+   },
+   "composition": {
+    "schema_version": 2,
+    "request_id": "9e969d3f-8cd9-40a1-b456-3a8a7189adc2",
+    "generated_at": "2026-11-04T11:23:18.220Z",
+    "source": "repackaging_currency_ingest",
+    "event": "repackaging_batch_creation",
+    "holder": {
+     "key": null,
+     "label": "Kirsten Ritschel"
+    },
+    "inputs": [
+     {
+      "line_kind": "from_holder_inventory",
+      "currency": "8 Ounce Package Kraft Pouch - Ilheus, Brazil 2024 + 047-3175-3223 - San Francisco",
+      "quantity": 8,
+      "unit_cost_usd": 10.51,
+      "extended_cost_usd": 84.08
+     },
+     {
+      "line_kind": "from_holder_inventory",
+      "currency": "Coopercabruca Cacao Butter (KG) + 047-3175-3223 - San Francisco",
+      "quantity": 0.1,
+      "unit_cost_usd": 34.4,
+      "extended_cost_usd": 3.44
+     },
+     {
+      "line_kind": "from_holder_inventory",
+      "currency": "Joyberg kraft cash envelope 6.5x3.2in (per piece, Amazon 111-2611520-6121033)",
+      "quantity": 42,
+      "unit_cost_usd": 0.0705,
+      "extended_cost_usd": 2.961
+     },
+     {
+      "line_kind": "from_holder_inventory",
+      "currency": "Sticker Mule 4x2in custom rectangle label (per piece, order R384751187)",
+      "quantity": 42,
+      "unit_cost_usd": 0.554,
+      "extended_cost_usd": 23.268
+     }
+    ],
+    "outputs": [
+     {
+      "label": "Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN",
+      "suggested_currency": "Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN",
+      "units": 42,
+      "unit_kind": "each",
+      "unit_custom": null,
+      "weight_per_unit_grams": 50,
+      "weight_display": {
+       "amount": 50,
+       "unit": "g"
+      },
+      "total_weight_grams": 2100,
+      "unit_cost_usd": 2.70831,
+      "line_total_usd": 113.74902
+     }
+    ],
+    "totals": {
+     "inputs_subtotal_usd": 113.749,
+     "grand_total_usd": 113.749,
+     "total_output_weight_grams": 2100,
+     "cost_per_gram_usd": 0.054166190476
+    },
+    "client": {
+     "client_generated_at": "2026-11-04T11:23:18.220Z"
+    }
+   },
+   "client": {
+    "client_generated_at": "2026-11-04T11:23:18.220Z"
+   }
+  },
+  "iso": "2026-11-04T11:23:29.031Z",
+  "composition_file": "{\n  \"schema_version\": 2,\n  \"request_id\": \"9e969d3f-8cd9-40a1-b456-3a8a7189adc2\",\n  \"generated_at\": \"2026-11-04T11:23:29.031Z\",\n  \"source\": \"repackaging_currency_ingest\",\n  \"event\": \"repackaging_batch_creation\",\n  \"holder\": {\n    \"key\": null,\n    \"label\": \"Kirsten Ritschel\"\n  },\n  \"inputs\": [\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"8 Ounce Package Kraft Pouch - Ilheus, Brazil 2024 + 047-3175-3223 - San Francisco\",\n      \"quantity\": 8,\n      \"unit_cost_usd\": 10.51,\n      \"extended_cost_usd\": 84.08\n    },\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"Coopercabruca Cacao Butter (KG) + 047-3175-3223 - San Francisco\",\n      \"quantity\": 0.1,\n      \"unit_cost_usd\": 34.4,\n      \"extended_cost_usd\": 3.44\n    },\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"Joyberg kraft cash envelope 6.5x3.2in (per piece, Amazon 111-2611520-6121033)\",\n      \"quantity\": 42,\n      \"unit_cost_usd\": 0.0705,\n      \"extended_cost_usd\": 2.961\n    },\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"Sticker Mule 4x2in custom rectangle label (per piece, order R384751187)\",\n      \"quantity\": 42,\n      \"unit_cost_usd\": 0.554,\n      \"extended_cost_usd\": 23.268\n    }\n  ],\n  \"outputs\": [\n    {\n      \"label\": \"Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN\",\n      \"suggested_currency\": \"Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN\",\n      \"units\": 42,\n      \"unit_kind\": \"each\",\n      \"unit_custom\": null,\n      \"weight_per_unit_grams\": 50,\n      \"weight_display\": {\n        \"amount\": 50,\n        \"unit\": \"g\"\n      },\n      \"total_weight_grams\": 2100,\n      \"unit_cost_usd\": 2.70831,\n      \"line_total_usd\": 113.74902\n    }\n  ],\n  \"totals\": {\n    \"inputs_subtotal_usd\": 113.749,\n    \"grand_total_usd\": 113.749,\n    \"total_output_weight_grams\": 2100,\n    \"cost_per_gram_usd\": 0.054166190476\n  },\n  \"raw_request_text\": null,\n  \"client\": {\n    \"client_generated_at\": null\n  }\n}",
+  "currency_creation_rows": [
+   [
+    "2026-11-04T11:23:29.031Z",
+    "9e969d3f-8cd9-40a1-b456-3a8a7189adc2#0",
+    "Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN",
+    2.70831,
+    "Kirsten Ritschel",
+    "{\"request_id\":\"9e969d3f-8cd9-40a1-b456-3a8a7189adc2\",\"output_index\":0,\"output\":{\"label\":\"Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN\",\"suggested_currency\":\"Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN\",\"units\":42,\"unit_kind\":\"each\",\"unit_custom\":null,\"weight_per_unit_grams\":50,\"weight_display\":{\"amount\":50,\"unit\":\"g\"},\"total_weight_grams\":2100,\"unit_cost_usd\":2.70831,\"line_total_usd\":113.74902},\"holder\":{\"key\":null,\"label\":\"Kirsten Ritschel\"},\"totals\":{\"inputs_subtotal_usd\":113.749,\"grand_total_usd\":113.749,\"total_output_weight_grams\":2100,\"cost_per_gram_usd\":0.054166190476}}"
+   ]
+  ],
+  "currencies_rows": [
+   [
+    "Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN",
+    2.70831,
+    "[9e969d3f-8cd9-40a1-b456-3a8a7189adc2] 2026-11-04T11:23:29.031Z\nHolder: Kirsten Ritschel\n\nInputs:\n- 8 Ounce Package Kraft Pouch - Ilheus, Brazil 2024 + 047-3175-3223 - San Francisco (8 × $10.5100 = $84.0800)\n- Coopercabruca Cacao Butter (KG) + 047-3175-3223 - San Francisco (0.1 × $34.4000 = $3.4400)\n- Joyberg kraft cash envelope 6.5x3.2in (per piece, Amazon 111-2611520-6121033) (42 × $0.0705 = $2.9610)\n- Sticker Mule 4x2in custom rectangle label (per piece, order R384751187) (42 × $0.5540 = $23.2680)\nInputs total: $113.7490\n\nOutputs:\n- Agroverse 81% Cacao Chocolate Bar 50g | Oscar Cacao Nibs | Kirsten 20261104 | San Francisco - MAIN (42 × 50 g → $2.7083/unit, line $113.7490)\nTotal finished weight: 2.10 kg\nCost per gram: $0.054166",
+    "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/9e969d3f-8cd9-40a1-b456-3a8a7189adc2.json"
+   ]
+  ]
+ },
+ {
+  "request_id": "b08d324b-e2f4-4645-9d25-ee43f9e7d9e0",
+  "data": {
+   "schema_version": 2,
+   "request_id": "b08d324b-e2f4-4645-9d25-ee43f9e7d9e0",
+   "client_generated_at": "2026-06-20T22:59:41.125497+00:00",
+   "holder": {
+    "key": "Kirsten Ritschel",
+    "label": "Kirsten Ritschel"
+   },
+   "contributor": {
+    "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArMTOvEfgsbXd0hrcsROPv87Q6TWmqSb4+ZT0f9jzY9sxLUt9R0t/2yv1tcbquNlhHJdqMrZOOT7Ffcc1tTpb9TkWAYEUHGO++Lt1ZO7xciMKKR1sPPoAxgP1ro9xqg9l7rB/f1xuMUDQ4RBOK+aMn/8o7q4nYiGggmwJOZ1NwIkvY1Zs3PIVX8Xqc/jNKdMQR2r8Z7bZRb7LjY9Qgv9+fXwb9SVrxWKjT0E5ofBLw2G/6+fasSSPwpNUqaFpZr/WuI52Mc9dqTmYl2AtP09mgZ6DklKf09BiX3BMAKc0poTQqTLFhPGzeH+KlmaVuhHlYsy+/KyiHU8Hz6B7z9nkewIDAQAB",
+    "name": null
+   },
+   "inputs": [
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "8 Ounce Package Kraft Pouch  CP340992735BR",
+     "quantity": 7,
+     "unit_cost_usd": 8.509333333333332,
+     "extended_cost_usd": 59.565333
+    },
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771",
+     "quantity": 3,
+     "unit_cost_usd": 0.73529,
+     "extended_cost_usd": 2.20587
+    },
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "Sticker Mule 4x2in custom rectangle label (per piece, order R384751187)",
+     "quantity": 15,
+     "unit_cost_usd": 0.554,
+     "extended_cost_usd": 8.31
+    },
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "RLAVBL 7x5x4 corrugated ship box (50ct, Amazon 111-6184462-4075467)",
+     "quantity": 15,
+     "unit_cost_usd": 0.554,
+     "extended_cost_usd": 8.31
+    }
+   ],
+   "outputs": [
+    {
+     "label": "Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+     "suggested_currency": "Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+     "units": 3,
+     "unit_kind": "pouch",
+     "unit_custom": null,
+     "weight_per_unit_grams": 200,
+     "weight_display": {
+      "amount": 200,
+      "unit": "g"
+     },
+     "total_weight_grams": 600,
+     "unit_cost_usd": 11.613512,
+     "line_total_usd": 34.840536
+    },
+    {
+     "label": "Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+     "suggested_currency": "Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+     "units": 15,
+     "unit_kind": "each",
+     "unit_custom": null,
+     "weight_per_unit_grams": 50,
+     "weight_display": {
+      "amount": 50,
+      "unit": "g"
+     },
+     "total_weight_grams": 750,
+     "unit_cost_usd": 2.903378,
+     "line_total_usd": 43.55067
+    }
+   ],
+   "totals": {
+    "inputs_subtotal_usd": 78.391203,
+    "grand_total_usd": 78.391203,
+    "total_output_weight_grams": 1350,
+    "cost_per_gram_usd": 0.0580675578
+   }
+  },
+  "iso": "2026-06-20T22:59:48.190Z",
+  "composition_file": "{\n  \"schema_version\": 2,\n  \"request_id\": \"b08d324b-e2f4-4645-9d25-ee43f9e7d9e0\",\n  \"generated_at\": \"2026-06-20T22:59:48.190Z\",\n  \"source\": \"repackaging_currency_ingest\",\n  \"event\": \"repackaging_batch_creation\",\n  \"holder\": {\n    \"key\": null,\n    \"label\": null\n  },\n  \"inputs\": [\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"8 Ounce Package Kraft Pouch  CP340992735BR\",\n      \"quantity\": 7,\n      \"unit_cost_usd\": 8.509333333333332,\n      \"extended_cost_usd\": 59.565333\n    },\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771\",\n      \"quantity\": 3,\n      \"unit_cost_usd\": 0.73529,\n      \"extended_cost_usd\": 2.20587\n    },\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"Sticker Mule 4x2in custom rectangle label (per piece, order R384751187)\",\n      \"quantity\": 15,\n      \"unit_cost_usd\": 0.554,\n      \"extended_cost_usd\": 8.31\n    },\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"RLAVBL 7x5x4 corrugated ship box (50ct, Amazon 111-6184462-4075467)\",\n      \"quantity\": 15,\n      \"unit_cost_usd\": 0.554,\n      \"extended_cost_usd\": 8.31\n    }\n  ],\n  \"outputs\": [\n    {\n      \"label\": \"Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\n      \"suggested_currency\": \"Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\n      \"units\": 3,\n      \"unit_kind\": \"pouch\",\n      \"unit_custom\": null,\n      \"weight_per_unit_grams\": 200,\n      \"weight_display\": {\n        \"amount\": 200,\n        \"unit\": \"g\"\n      },\n      \"total_weight_grams\": 600,\n      \"unit_cost_usd\": 11.613512,\n      \"line_total_usd\": 34.840536\n    },\n    {\n      \"label\": \"Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\n      \"suggested_currency\": \"Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\n      \"units\": 15,\n      \"unit_kind\": \"each\",\n      \"unit_custom\": null,\n      \"weight_per_unit_grams\": 50,\n      \"weight_display\": {\n        \"amount\": 50,\n        \"unit\": \"g\"\n      },\n      \"total_weight_grams\": 750,\n      \"unit_cost_usd\": 2.903378,\n      \"line_total_usd\": 43.55067\n    }\n  ],\n  \"totals\": {\n    \"inputs_subtotal_usd\": 78.391203,\n    \"grand_total_usd\": 78.391203,\n    \"total_output_weight_grams\": 1350,\n    \"cost_per_gram_usd\": 0.0580675578\n  },\n  \"raw_request_text\": null,\n  \"client\": {\n    \"client_generated_at\": \"2026-06-20T22:59:41.125497+00:00\"\n  }\n}",
+  "currency_creation_rows": [
+   [
+    "2026-06-20T22:59:48.190Z",
+    "b08d324b-e2f4-4645-9d25-ee43f9e7d9e0#0",
+    "Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+    11.613512,
+    "",
+    "{\"request_id\":\"b08d324b-e2f4-4645-9d25-ee43f9e7d9e0\",\"output_index\":0,\"output\":{\"label\":\"Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\"suggested_currency\":\"Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\"units\":3,\"unit_kind\":\"pouch\",\"unit_custom\":null,\"weight_per_unit_grams\":200,\"weight_display\":{\"amount\":200,\"unit\":\"g\"},\"total_weight_grams\":600,\"unit_cost_usd\":11.613512,\"line_total_usd\":34.840536},\"holder\":{\"key\":null,\"label\":null},\"totals\":{\"inputs_subtotal_usd\":78.391203,\"grand_total_usd\":78.391203,\"total_output_weight_grams\":1350,\"cost_per_gram_usd\":0.0580675578}}"
+   ],
+   [
+    "2026-06-20T22:59:48.190Z",
+    "b08d324b-e2f4-4645-9d25-ee43f9e7d9e0#1",
+    "Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+    2.903378,
+    "",
+    "{\"request_id\":\"b08d324b-e2f4-4645-9d25-ee43f9e7d9e0\",\"output_index\":1,\"output\":{\"label\":\"Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\"suggested_currency\":\"Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4\",\"units\":15,\"unit_kind\":\"each\",\"unit_custom\":null,\"weight_per_unit_grams\":50,\"weight_display\":{\"amount\":50,\"unit\":\"g\"},\"total_weight_grams\":750,\"unit_cost_usd\":2.903378,\"line_total_usd\":43.55067},\"holder\":{\"key\":null,\"label\":null},\"totals\":{\"inputs_subtotal_usd\":78.391203,\"grand_total_usd\":78.391203,\"total_output_weight_grams\":1350,\"cost_per_gram_usd\":0.0580675578}}"
+   ]
+  ],
+  "currencies_rows": [
+   [
+    "Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+    2.903378,
+    "[b08d324b-e2f4-4645-9d25-ee43f9e7d9e0] 2026-06-20T22:59:48.190Z\nHolder: (unset)\n\nInputs:\n- 8 Ounce Package Kraft Pouch  CP340992735BR (7 × $8.5093 = $59.5653)\n- Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 (3 × $0.7353 = $2.2059)\n- Sticker Mule 4x2in custom rectangle label (per piece, order R384751187) (15 × $0.5540 = $8.3100)\n- RLAVBL 7x5x4 corrugated ship box (50ct, Amazon 111-6184462-4075467) (15 × $0.5540 = $8.3100)\nInputs total: $78.3912\n\nOutputs:\n- Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4 (3 × 200 g → $11.6135/unit, line $34.8405)\n- Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4 (15 × 50 g → $2.9034/unit, line $43.5507)\nTotal finished weight: 1.35 kg\nCost per gram: $0.058068",
+    "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/b08d324b-e2f4-4645-9d25-ee43f9e7d9e0.json"
+   ],
+   [
+    "Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4",
+    11.613512,
+    "[b08d324b-e2f4-4645-9d25-ee43f9e7d9e0] 2026-06-20T22:59:48.190Z\nHolder: (unset)\n\nInputs:\n- 8 Ounce Package Kraft Pouch  CP340992735BR (7 × $8.5093 = $59.5653)\n- Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 (3 × $0.7353 = $2.2059)\n- Sticker Mule 4x2in custom rectangle label (per piece, order R384751187) (15 × $0.5540 = $8.3100)\n- RLAVBL 7x5x4 corrugated ship box (50ct, Amazon 111-6184462-4075467) (15 × $0.5540 = $8.3100)\nInputs total: $78.3912\n\nOutputs:\n- Ceremonial Cacao Kraft Pouch - Alibaba:269035810001023771 | Cacao Mass | 200 grams | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4 (3 × 200 g → $11.6135/unit, line $34.8405)\n- Agroverse 81% Cacao Chocolate Bar 50g | 8 Ounce Nibs CP340992735BR | Kirsten 20260620 | San Francisco - AGL4 (15 × 50 g → $2.9034/unit, line $43.5507)\nTotal finished weight: 1.35 kg\nCost per gram: $0.058068",
+    "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/b08d324b-e2f4-4645-9d25-ee43f9e7d9e0.json"
+   ]
+  ]
+ },
+ {
+  "request_id": "e963c8ff-4520-4b52-a5c7-3abfaae963fb",
+  "data": {
+   "schema_version": 2,
+   "request_id": "e963c8ff-4520-4b52-a5c7-3abfaae963fb",
+   "client_generated_at": "2026-07-10T18:53:08.687052Z",
+   "holder": {
+    "key": "Gary Teh",
+    "label": "Gary Teh"
+   },
+   "contributor": {
+    "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArMTOvEfgsbXd0hrcsROPv87Q6TWmqSb4+ZT0f9jzY9sxLUt9R0t/2yv1tcbquNlhHJdqMrZOOT7Ffcc1tTpb9TkWAYEUHGO++Lt1ZO7xciMKKR1sPPoAxgP1ro9xqg9l7rB/f1xuMUDQ4RBOK+aMn/8o7q4nYiGggmwJOZ1NwIkvY1Zs3PIVX8Xqc/jNKdMQR2r8Z7bZRb7LjY9Qgv9+fXwb9SVrxWKjT0E5ofBLw2G/6+fasSSPwpNUqaFpZr/WuI52Mc9dqTmYl2AtP09mgZ6DklKf09BiX3BMAKc0poTQqTLFhPGzeH+KlmaVuhHlYsy+/KyiHU8Hz6B7z9nkewIDAQAB",
+    "name": null
+   },
+   "inputs": [
+    {
+     "line_kind": "from_holder_inventory",
+     "currency": "Cacao Almonds KG - Organic",
+     "quantity": 1.649,
+     "unit_cost_usd": 100.886,
+     "extended_cost_usd": 166.36101399999998
+    }
+   ],
+   "outputs": [
+    {
+     "label": "81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+     "suggested_currency": "81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+     "units": 25,
+     "unit_kind": "each",
+     "unit_custom": null,
+     "weight_per_unit_grams": 50.0,
+     "weight_display": {
+      "amount": 50,
+      "unit": "g"
+     },
+     "total_weight_grams": 1250.0,
+     "unit_cost_usd": 5.624104597701149,
+     "line_total_usd": 140.60261494252873
+    },
+    {
+     "label": "Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+     "suggested_currency": "Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+     "units": 229,
+     "unit_kind": "each",
+     "unit_custom": null,
+     "weight_per_unit_grams": 1.0,
+     "weight_display": {
+      "amount": 1,
+      "unit": "g"
+     },
+     "total_weight_grams": 229.0,
+     "unit_cost_usd": 0.11248209195402298,
+     "line_total_usd": 25.758399057471262
+    }
+   ],
+   "totals": {
+    "inputs_subtotal_usd": 166.36101399999998,
+    "grand_total_usd": 166.36101399999998,
+    "total_output_weight_grams": 1479.0,
+    "cost_per_gram_usd": 0.11248209195402298
+   }
+  },
+  "iso": "2026-07-10T18:53:15.829Z",
+  "composition_file": "{\n  \"schema_version\": 2,\n  \"request_id\": \"e963c8ff-4520-4b52-a5c7-3abfaae963fb\",\n  \"generated_at\": \"2026-07-10T18:53:15.829Z\",\n  \"source\": \"repackaging_currency_ingest\",\n  \"event\": \"repackaging_batch_creation\",\n  \"holder\": {\n    \"key\": null,\n    \"label\": null\n  },\n  \"inputs\": [\n    {\n      \"line_kind\": \"from_holder_inventory\",\n      \"currency\": \"Cacao Almonds KG - Organic\",\n      \"quantity\": 1.649,\n      \"unit_cost_usd\": 100.886,\n      \"extended_cost_usd\": 166.36101399999998\n    }\n  ],\n  \"outputs\": [\n    {\n      \"label\": \"81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\n      \"suggested_currency\": \"81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\n      \"units\": 25,\n      \"unit_kind\": \"each\",\n      \"unit_custom\": null,\n      \"weight_per_unit_grams\": 50,\n      \"weight_display\": {\n        \"amount\": 50,\n        \"unit\": \"g\"\n      },\n      \"total_weight_grams\": 1250,\n      \"unit_cost_usd\": 5.624104597701149,\n      \"line_total_usd\": 140.60261494252873\n    },\n    {\n      \"label\": \"Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\n      \"suggested_currency\": \"Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\n      \"units\": 229,\n      \"unit_kind\": \"each\",\n      \"unit_custom\": null,\n      \"weight_per_unit_grams\": 1,\n      \"weight_display\": {\n        \"amount\": 1,\n        \"unit\": \"g\"\n      },\n      \"total_weight_grams\": 229,\n      \"unit_cost_usd\": 0.11248209195402298,\n      \"line_total_usd\": 25.758399057471262\n    }\n  ],\n  \"totals\": {\n    \"inputs_subtotal_usd\": 166.36101399999998,\n    \"grand_total_usd\": 166.36101399999998,\n    \"total_output_weight_grams\": 1479,\n    \"cost_per_gram_usd\": 0.11248209195402298\n  },\n  \"raw_request_text\": null,\n  \"client\": {\n    \"client_generated_at\": \"2026-07-10T18:53:08.687052Z\"\n  }\n}",
+  "currency_creation_rows": [
+   [
+    "2026-07-10T18:53:15.829Z",
+    "e963c8ff-4520-4b52-a5c7-3abfaae963fb#0",
+    "81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+    5.624104597701149,
+    "",
+    "{\"request_id\":\"e963c8ff-4520-4b52-a5c7-3abfaae963fb\",\"output_index\":0,\"output\":{\"label\":\"81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\"suggested_currency\":\"81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\"units\":25,\"unit_kind\":\"each\",\"unit_custom\":null,\"weight_per_unit_grams\":50,\"weight_display\":{\"amount\":50,\"unit\":\"g\"},\"total_weight_grams\":1250,\"unit_cost_usd\":5.624104597701149,\"line_total_usd\":140.60261494252873},\"holder\":{\"key\":null,\"label\":null},\"totals\":{\"inputs_subtotal_usd\":166.36101399999998,\"grand_total_usd\":166.36101399999998,\"total_output_weight_grams\":1479,\"cost_per_gram_usd\":0.11248209195402298}}"
+   ],
+   [
+    "2026-07-10T18:53:15.829Z",
+    "e963c8ff-4520-4b52-a5c7-3abfaae963fb#1",
+    "Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+    0.11248209195402298,
+    "",
+    "{\"request_id\":\"e963c8ff-4520-4b52-a5c7-3abfaae963fb\",\"output_index\":1,\"output\":{\"label\":\"Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\"suggested_currency\":\"Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco\",\"units\":229,\"unit_kind\":\"each\",\"unit_custom\":null,\"weight_per_unit_grams\":1,\"weight_display\":{\"amount\":1,\"unit\":\"g\"},\"total_weight_grams\":229,\"unit_cost_usd\":0.11248209195402298,\"line_total_usd\":25.758399057471262},\"holder\":{\"key\":null,\"label\":null},\"totals\":{\"inputs_subtotal_usd\":166.36101399999998,\"grand_total_usd\":166.36101399999998,\"total_output_weight_grams\":1479,\"cost_per_gram_usd\":0.11248209195402298}}"
+   ]
+  ],
+  "currencies_rows": [
+   [
+    "81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+    5.624104597701149,
+    "[e963c8ff-4520-4b52-a5c7-3abfaae963fb] 2026-07-10T18:53:15.829Z\nHolder: (unset)\n\nInputs:\n- Cacao Almonds KG - Organic (1.649 × $100.8860 = $166.3610)\nInputs total: $166.3610\n\nOutputs:\n- 81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco (25 × 50 g → $5.6241/unit, line $140.6026)\n- Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco (229 × 1 g → $0.1125/unit, line $25.7584)\nTotal finished weight: 1.48 kg\nCost per gram: $0.112482",
+    "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/e963c8ff-4520-4b52-a5c7-3abfaae963fb.json"
+   ],
+   [
+    "Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco",
+    0.11248209195402298,
+    "[e963c8ff-4520-4b52-a5c7-3abfaae963fb] 2026-07-10T18:53:15.829Z\nHolder: (unset)\n\nInputs:\n- Cacao Almonds KG - Organic (1.649 × $100.8860 = $166.3610)\nInputs total: $166.3610\n\nOutputs:\n- 81% Dark Chocolate Bar 50g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco (25 × 50 g → $5.6241/unit, line $140.6026)\n- Cacao Tea 1g | Cacao Almonds KG - Organic (Fazenda São Jorge) | Gary Teh 20260710 | San Francisco (229 × 1 g → $0.1125/unit, line $25.7584)\nTotal finished weight: 1.48 kg\nCost per gram: $0.112482",
+    "https://raw.githubusercontent.com/TrueSightDAO/agroverse-inventory/main/currency-compositions/e963c8ff-4520-4b52-a5c7-3abfaae963fb.json"
+   ]
+  ]
+ }
+]
