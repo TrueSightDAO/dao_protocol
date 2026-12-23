@@ -7,40 +7,42 @@ process_qr_code_generation_telegram_logs.js``.
 
 Per Telegram Chat Logs row tagged [BATCH QR CODE REQUEST] the Apps Script:
 
-1. status gate (col J blank / 'Pending' / 'NEW') + skip a message id already on
-   QR Code Generation col D;
-2. resolve the reporter by matching the message's ``My Digital Signature`` line
-   against Contributors Digital Signatures col E;
-3. append a 15-column row to QR Code Generation (A:O) with
-   L = ``PENDING`` when Telegram Chat Logs col P reads ``success``, otherwise
-   L = ``NOT PROCESSED -- sig verify failed`` plus the col N note;
-4. only when col P verified: find the currency (Serializable TRUE) on Currencies,
-   auto-defining it from the request's inline define-fields when it is missing,
-   fail closed on a Currencies col F ledger that is not in Shipment Ledger
-   Listing col L, mint ``Quantity`` serialized rows on Agroverse QR codes
-   (26 cols A:Z), fire the GitHub ``repository_dispatch`` that renders the PNGs,
-   flip L -> ``PROCESSING`` with the batch id, stamp the zip URL into col J and
-   the first/last QR rows into cols H/I, then email the requester.
+Cron coexistence -- the claim lives on QR Code Generation, not col J
+====================================================================
+``processQRCodeGenerationTelegramLogs`` never reads Telegram Chat Logs col J: its only
+gates are the col-A watermark and "message id already present on QR Code Generation col
+D". A claim therefore has to occupy that dedupe key, so :func:`claim` appends the QR
+Code Generation row carrying Status ``EDGAR CLAIMED`` BEFORE the intake row exists (the
+contributor_add pattern, KAN-314). :func:`handle` fills A:O of that same row in ONE
+batch_update and never appends a second row; any other pre-existing col D row is
+``NotApplicable``. :func:`release` blanks A:O while the row still says CLAIMED, handing
+the event back to Apps Script unchanged.
 
-Cron coexistence -- the claim is the intake row's status
-=======================================================
-The Apps Script's only gate is the intake row's col J. A claim runs BEFORE the
-intake row exists, so it cannot flip that cell; ``FlowSpec.intake_status`` is
-'EDGAR CLAIMED' and the submit route writes it into col J as it appends the row
-(KAN-315). :func:`claim` only decides whether to claim; :func:`release` puts
-'Pending' back only while the cell still reads our claim.
+Cron coexistence -- the claim lives on QR Code Generation, not col J
+====================================================================
+``processQRCodeGenerationTelegramLogs`` never reads Telegram Chat Logs col J: its only
+gates are the col-A watermark and "message id already present on QR Code Generation col
+D". A claim therefore has to occupy that dedupe key, so :func:`claim` appends the QR
+Code Generation row carrying Status ``EDGAR CLAIMED`` BEFORE the intake row exists (the
+contributor_add pattern, KAN-314). :func:`handle` fills A:O of that same row in ONE
+batch_update and never appends a second row; any other pre-existing col D row is
+``NotApplicable``. :func:`release` blanks A:O while the row still says CLAIMED, handing
+the event back to Apps Script unchanged.
 
 The native audit row doubles as the GAS suppression guard: Apps Script skips any
 message id already on QR Code Generation col D, so once Edgar has written the row
 the cron will not re-process it.
 
-Sheets touched
-==============
-Ops ``1qbZZ...`` -> Telegram Chat Logs (read A:S + the col J claim) and
-QR Code Generation (read col D, append A:O, patch L/J/N/H/I);
-Main Ledger ``1GE7P...`` -> Currencies (read + auto-define append),
-Shipment Ledger Listing (read col L), Agroverse QR codes (read col A, append A:Z),
-Contributors Digital Signatures (read A:F).
+Cron coexistence -- the claim lives on QR Code Generation, not col J
+====================================================================
+``processQRCodeGenerationTelegramLogs`` never reads Telegram Chat Logs col J: its only
+gates are the col-A watermark and "message id already present on QR Code Generation col
+D". A claim therefore has to occupy that dedupe key, so :func:`claim` appends the QR
+Code Generation row carrying Status ``EDGAR CLAIMED`` BEFORE the intake row exists (the
+contributor_add pattern, KAN-314). :func:`handle` fills A:O of that same row in ONE
+batch_update and never appends a second row; any other pre-existing col D row is
+``NotApplicable``. :func:`release` blanks A:O while the row still says CLAIMED, handing
+the event back to Apps Script unchanged.
 
 Left on GAS (deliberately NOT ported)
 =====================================
@@ -120,7 +122,14 @@ CL_CHATROOM_ID = 1  # B
 CL_CHATROOM_NAME = 2  # C
 CL_MESSAGE_ID = 3  # D
 CL_MESSAGE = 6  # G
-CL_CLAIM_STATUS = 9  # J
+CL_CLAIM_STATUS = 9  # J  (unused since KAN-316 r2: the claim lives on QR Code Generation)
+
+# QR Code Generation cols A:O. Col D (message id) is the dedupe key Apps Script reads;
+# col L carries our claim / the processing status.
+QR_GEN_WIDTH = 15
+QR_GEN_UPDATE_ID = 0  # A
+QR_GEN_MESSAGE_ID = 3  # D
+QR_GEN_STATUS = 11  # L
 CL_STATUS_DATE = 11  # L
 CL_SIGNATURE_VER = 15  # P
 
@@ -608,7 +617,7 @@ def create_qr_code_row(qr_code_value: str, currency_data: dict, manager_name: st
 
 def append_qr_rows(rows: list) -> None:
     """Append every generated row in ONE Sheets append call."""
-    sheets.append_rows(
+    return sheets.append_rows(
         MAIN_LEDGER_ID, f"{_q(QR_CODES_TAB)}!A:Z", [[_text(v) for v in row] for row in rows]
     )
 
@@ -900,12 +909,14 @@ def create_qr_records(
     if quantity <= 0:
         return MintResult(success=False, error="Quantity must be at least 1")
 
-    start_row = find_last_non_empty_row_in_column_a() + 1
     codes = generate_qr_code_values(currency_data.get("year"), qr_date_str(), quantity)
     rows = [create_qr_code_row(code, currency_data, manager_for_sheet) for code in codes]
-    append_qr_rows(rows)  # ONE append for the whole batch
-
-    end_row = start_row + quantity - 1
+    # The append RESPONSE is the row-number authority (sheets.appended_rows): exact even
+    # when another writer appends at the same moment, unlike last-non-empty+1.
+    estimated_start = find_last_non_empty_row_in_column_a() + 1
+    landed = sheets.appended_rows(append_qr_rows(rows) or {})
+    start_row = landed[0] if landed else estimated_start
+    end_row = landed[-1] if landed else estimated_start + quantity - 1
     webhook_ok, webhook_message = trigger_batch_github_webhook(
         start_row, end_row, zip_file_name, contributor_name, message_id, manager_for_sheet
     )
@@ -925,48 +936,83 @@ def create_qr_records(
 # --------------------------------------------------------------------------- claim
 
 
-def _chat_status(row: int) -> str:
-    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(CHAT_LOGS_TAB)}!J{row}") or []
+def _qr_gen_rows() -> list:
+    """QR Code Generation rows A2:O (row 2 = first data row)."""
+    return sheets.get_values(OPS_SHEET_ID, f"{_q(QR_GEN_TAB)}!A2:O") or []
+
+
+def _qr_gen_status(row: int) -> str:
+    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(QR_GEN_TAB)}!L{row}") or []
     return _s(rows[0][0]) if rows and rows[0] else ""
 
 
-def _set_chat_status(row: int, status: str) -> None:
+def claimed_qr_gen_row(message_id: str) -> int | None:
+    """Sheet row of OUR still-open claim for ``message_id`` (the last one, if ever two)."""
+    want = _s(message_id)
+    if not want:
+        return None
+    rows = _qr_gen_rows()
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        if _s(_cell(row, QR_GEN_MESSAGE_ID)) == want and _s(_cell(row, QR_GEN_STATUS)) == STATUS_CLAIMED:
+            return i + 2
+    return None
+
+
+def fill_qr_generation_row(row: int, values: list) -> None:
+    """Write A:O of OUR claimed row in ONE batch_update -- never a second append."""
     sheets.batch_update(
-        OPS_SHEET_ID, [{"range": f"{_q(CHAT_LOGS_TAB)}!J{row}", "values": [[status]]}]
+        OPS_SHEET_ID,
+        [{"range": f"{_q(QR_GEN_TAB)}!A{row}:O{row}", "values": [[_text(v) for v in values]]}],
     )
 
 
 def claim(meta: IntakeMeta) -> None:
-    """Decide the claim; the route then writes ``intake_status`` into col J.
+    """Append the QR Code Generation row Apps Script dedupes on, BEFORE the intake row.
 
-    Nothing is written here -- the intake row does not exist yet. A message with
-    neither a Currency nor a Quantity is not a request; leave it to Apps Script.
+    ``processQRCodeGenerationTelegramLogs`` never reads Telegram Chat Logs col J -- its
+    only gates are the col-A watermark and "message id already on QR Code Generation col
+    D". So the claim has to occupy that key: the row is appended here carrying
+    ``EDGAR CLAIMED`` in col L (the contributor_add pattern, KAN-314) and :func:`handle`
+    fills A:O of that same row. A message without a Currency or Quantity is not a
+    request; leave it to Apps Script.
     """
+    update_id = _s(meta.update_id)
+    message_id = _s(meta.message_id)
+    if not message_id:
+        raise NotApplicable("no telegram message id to claim")
     details = parse(meta.text)
     if details.currency == "Unknown" and not details.quantity:
         raise NotApplicable("no Currency/Quantity fields; Apps Script cannot use it either")
+    if find_existing_qr_generation_row(message_id) is not None:
+        raise NotApplicable(f"message id {message_id} is already on {QR_GEN_TAB}")
+    row = [""] * QR_GEN_WIDTH
+    row[QR_GEN_UPDATE_ID] = update_id
+    row[QR_GEN_MESSAGE_ID] = message_id
+    row[QR_GEN_STATUS] = STATUS_CLAIMED
+    sheets.append_row_raw(OPS_SHEET_ID, f"{_q(QR_GEN_TAB)}!A:O", [_text(v) for v in row])
 
 
 def release(meta: IntakeMeta) -> None:
-    """Undo OUR claim only ('EDGAR CLAIMED' -> 'Pending'); idempotent."""
-    found = chat_log_row(meta.update_id)
-    if found is None:
-        logger.warning("batch_qr: no chat row to release for %s", meta.update_id)
+    """Blank OUR still-open claim so Apps Script processes the event; never a result."""
+    row = claimed_qr_gen_row(_s(meta.message_id))
+    if row is None:
+        logger.info("batch_qr: no open claim to release for message %s", meta.message_id)
         return
-    row, _ = found
-    if _chat_status(row) != STATUS_CLAIMED:
-        return
-    _set_chat_status(row, STATUS_OPEN_FALLBACK)
+    sheets.batch_update(
+        OPS_SHEET_ID,
+        [{"range": f"{_q(QR_GEN_TAB)}!A{row}:O{row}", "values": [[""] * QR_GEN_WIDTH]}],
+    )
 
 
 def open_claims() -> list:
-    """KAN-312: update ids whose chat row is still exactly EDGAR CLAIMED."""
-    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(CHAT_LOGS_TAB)}!A2:J") or []
+    """KAN-312: update ids still carrying the claim marker on QR Code Generation."""
     return [
-        _s(_cell(row, CL_UPDATE_ID))
-        for row in rows
-        if _s(_cell(row, CL_CLAIM_STATUS)) == STATUS_CLAIMED and _s(_cell(row, CL_UPDATE_ID))
+        _s(_cell(r, QR_GEN_UPDATE_ID))
+        for r in _qr_gen_rows()
+        if _s(_cell(r, QR_GEN_STATUS)) == STATUS_CLAIMED and _s(_cell(r, QR_GEN_UPDATE_ID))
     ]
+
 
 
 # --------------------------------------------------------------------------- handler
@@ -1003,8 +1049,12 @@ def handle(ctx: NativeContext) -> Plan:
 
     message_id = _s(getattr(ctx.intake, "message_id", ""))
     existing = find_existing_qr_generation_row(message_id)
-    if existing is not None:
-        raise NotApplicable(f"message id {message_id} already on QR Code Generation row {existing}")
+    claimed = claimed_qr_gen_row(message_id)
+    if existing is not None and claimed is None:
+        # Somebody else's row (Apps Script's, or an earlier resolved one) -- hands off.
+        raise NotApplicable(
+            f"message id {message_id} already on QR Code Generation row {existing} and not as our claim"
+        )
 
     found = chat_log_row(_s(getattr(ctx.intake, "update_id", "")))
     if found is None:
@@ -1034,9 +1084,14 @@ def handle(ctx: NativeContext) -> Plan:
         processing_notes="" if verified else sig_failure_notes(sig_raw),
         manager_name=manager,
     )
-    append_qr_generation_row(values)
+    if claimed is not None:
+        # OUR claim row: fill A:O in one write, never a second append (KAN-314 pattern).
+        fill_qr_generation_row(claimed, values)
+        plan.qr_gen_row = claimed
+    else:
+        append_qr_generation_row(values)
+        plan.qr_gen_row = find_existing_qr_generation_row(message_id)
     plan.values = values
-    plan.qr_gen_row = find_existing_qr_generation_row(message_id)
 
     if not verified:
         plan.outcome = STATUS_SIG_FAILED
@@ -1088,7 +1143,11 @@ def handle(ctx: NativeContext) -> Plan:
         end_row=result.end_row,
     )
 
-    email = contributor_email_for_signature(details.digital_signature)
+    # KAN-311: the VERIFIED submitter's own address wins; the signature lookup is
+    # only the fallback for a bare context.
+    email = _s(getattr(ctx.submitter, "email", "")) or contributor_email_for_signature(
+        details.digital_signature
+    )
     if email:
         plan.email_to = email
         plan.email_sent = send_email_notification(
@@ -1124,6 +1183,5 @@ SPEC = register(
         release=release,
         open_claims=open_claims,
         replaces_actions=(GAS_ACTION,),
-        intake_status=STATUS_CLAIMED,
     )
 )
