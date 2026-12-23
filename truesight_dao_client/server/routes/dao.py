@@ -31,7 +31,9 @@ from ..crypto import blind_index, verify
 from ..services import github_upload
 from ..sheets import contributors_digital_signatures as sigs
 from ..sheets import qr_codes as qr_codes_sheet
+from ..native import contribution_review
 from ..native import intake as native_intake
+from ..native import runner as native_runner
 from ..native import locks as native_locks
 from ..native.base import IntakeMeta, Submitter
 from ..sheets import telegram_raw_log
@@ -48,6 +50,8 @@ _OFFCHAIN_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 # Agentic contributors granted governor-equivalent authority without being
 # listed in the Governors tab (mirrors Rails Gdrive::Governors::TRUSTED_AGENTS).
 _TRUSTED_AGENTS = {"admin@truesight.me", "truesight-autopilot"}
+
+_REVIEW_TAG = "[CONTRIBUTION REVIEW EVENT]"
 
 # Events that require the signer to be a registered DAO governor
 _GOVERNOR_ONLY_EVENTS = [
@@ -608,6 +612,18 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                        "Provided]). A signed event payload is required."},
             status_code=400, headers=_ACAO)
 
+    # --- KAN-321: reviews only through the dedicated, governor/Sentinel-gated route ---
+    # Apps Script's processApprovalRejections applies ANY Chat Logs row carrying the tag
+    # with no authority check of its own, so a review recorded here would let any signer
+    # approve TDG. Refuse it before anything is persisted.
+    if _REVIEW_TAG in text:
+        return JSONResponse(
+            {"error": "review_route_required",
+             "detail": "[CONTRIBUTION REVIEW EVENT] must be submitted to "
+                       "/dao/submit_contribution_review (governors and Sentinels only). "
+                       "Nothing was recorded."},
+            status_code=403, headers=_ACAO)
+
     # --- verify ---
     signature_verification = "not_attempted"
     verification_result = None
@@ -897,6 +913,25 @@ async def email_registration_status(public_key: str = "") -> JSONResponse:
                             status_code=500, headers=_ACAO)
 
 
+def _process_review(review_record: str, message_id: str) -> None:
+    """KAN-321: apply the review natively when the flow is on, else (or on failure) GAS.
+
+    ``shadow`` computes the plan, logs it, and still calls GAS. Never raises.
+    """
+    mode = native_runner.resolve_mode(contribution_review.FLOW)
+    if mode in ("on", "shadow"):
+        try:
+            plan = contribution_review.process(
+                review_record, message_id, dry_run=(mode == "shadow")
+            )
+            if mode == "on":
+                logger.info("review handled natively (%s) -- not pinging Apps Script", plan.outcome)
+                return
+        except Exception as exc:
+            native_runner.report(exc, contribution_review.FLOW)
+    _call_gas_review_webhook()
+
+
 @router.post("/dao/submit_contribution_review")
 async def submit_contribution_review(request: Request, background: BackgroundTasks) -> JSONResponse:
     """Handle [CONTRIBUTION REVIEW EVENT] submissions.
@@ -1010,7 +1045,8 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
         f"[CONTRIBUTION REVIEW EVENT]\n"
         f"- Action: {action}\n"
         f"- Scoring Hash Key: {scoring_hash_key}\n"
-        f"- TDGs Issued: {tdg_issued or '0.00'}\n"
+        + (f"- Contributor Name: {contributor_name}\n" if contributor_name else "")
+        + f"- TDGs Issued: {tdg_issued or '0.00'}\n"
         f"- Rejection Reason: {rejection_reason or ''}\n"
         f"- Reviewer Email: {signer_email}\n"
         f"- Transaction ID: {transaction_id}\n"
@@ -1022,10 +1058,10 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
     governor_authority = "YES" if is_governor else "NO"
     is_sentinel_str = "TRUE" if is_sentinel else ""
     try:
-        telegram_raw_log.add_record(review_record,
-                                    signature_verification="success",
-                                    governor_authority=governor_authority,
-                                    is_sentinel=is_sentinel_str)
+        message_id = telegram_raw_log.add_record(review_record,
+                                                 signature_verification="success",
+                                                 governor_authority=governor_authority,
+                                                 is_sentinel=is_sentinel_str)
     except telegram_raw_log.AppendFailure as exc:
         logger.error("submit_contribution_review: intake append failed, returning 503: %s", exc)
         return JSONResponse(
@@ -1034,8 +1070,8 @@ async def submit_contribution_review(request: Request, background: BackgroundTas
                        "Nothing was recorded. Safe to retry."},
             status_code=503, headers=_ACAO)
 
-    # --- call GAS webhook in background ---
-    background.add_task(_call_gas_review_webhook)
+    # --- apply natively (KAN-321) or call the GAS webhook, in background ---
+    background.add_task(_process_review, review_record, message_id)
 
     return JSONResponse({
         "status": "ok",
