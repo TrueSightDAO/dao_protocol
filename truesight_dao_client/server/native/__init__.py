@@ -28,6 +28,7 @@ from . import payout_event  # noqa: E402,F401  KAN-287
 from . import repackaging_settlement  # noqa: E402,F401  KAN-303
 from . import repackaging_batch  # noqa: E402,F401  KAN-302
 from . import inventory_expense  # noqa: E402,F401  KAN-300 W-exp
+from . import contributor_add  # noqa: E402,F401  KAN-314
 
 __all__ = [
     "REGISTRY",
