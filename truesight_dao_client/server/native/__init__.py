@@ -43,3 +43,5 @@ __all__ = [
     "resolve_mode",
     "run_for_event",
 ]
+
+from . import retail_field_report  # noqa: E402,F401  KAN-317
