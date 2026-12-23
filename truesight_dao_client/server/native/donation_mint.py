@@ -107,7 +107,7 @@ CONTACT_FIRST_ROW = 4
 CONTACT_SENTINEL_COL = 22
 
 SCRIPT_TIMEZONE_ENV = "DAO_PROTOCOL_SCRIPT_TIMEZONE"
-SCRIPT_TIMEZONE_DEFAULT = "America/Los_Angeles"
+SCRIPT_TIMEZONE_DEFAULT = "America/Bahia"
 
 QR_BLOB_BASE = "https://github.com/TrueSightDAO/qr_codes/blob/main/"
 
@@ -141,6 +141,20 @@ def _cell(row: list, idx: int) -> object:
 
 def _s(value: object) -> str:
     return str(value if value is not None else "").strip()
+
+
+def _text(value: object) -> object:
+    """USER text written into a cell as TEXT, so Sheets cannot read it as a formula.
+
+    Every write in this flow goes through ``valueInputOption=USER_ENTERED`` (see
+    ``sheets/base.py``), so a donor name of ``=HYPERLINK("http://evil","x")`` -- or
+    anything else a donor can type -- would be EVALUATED by the sheet, not stored. A
+    leading apostrophe is the Sheets text marker: it is not part of the value.
+    Numbers and anything else non-string pass through untouched.
+    """
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
 
 
 def iso_now(when: datetime | None = None) -> str:
@@ -487,8 +501,8 @@ def qr_code_row(qr_code: str, currency_data: dict | None, today: str) -> list:
     """
     data = currency_data or {}
     return [
-        qr_code,  # A: QR Code value
-        data.get("landing_page", ""),  # B: Landing page
+        _text(qr_code),  # A: QR Code value
+        _text(data.get("landing_page", "")),  # B: Landing page
         data.get("ledger", ""),  # C: Ledger
         "MINTED",  # D: Status
         data.get("farm_name", ""),  # E: Farm name
@@ -516,9 +530,9 @@ def donation_qr_row(
     """``appendDonationMintToAgroverseQrCodes_`` (:505) -- builder + donation overrides."""
     row = qr_code_row(event.qr_code, currency_data, today)
     if event.landing_page:
-        row[1] = event.landing_page
+        row[1] = _text(event.landing_page)
     if event.donor_email:
-        row[11] = event.donor_email
+        row[11] = _text(event.donor_email)
     amount = js_parse_float(event.donation_amount)
     if amount is not None and amount > 0:
         row[19] = amount
@@ -589,7 +603,7 @@ def append_offchain_transaction(
     URL resolves, else the Main Ledger ``offchain transactions``. Returns the row ref
     Apps Script puts in ``Donation Pledge`` col N (``ledger:<id>#<row>`` or the row).
     """
-    description = (
+    description = _text(
         "[DONATION MINT] "
         + _s(event.qr_code)
         + (f" \u2014 donor: {event.donor_name}" if event.donor_name else "")
@@ -633,14 +647,14 @@ def pledge_row(
         _s(update_id),  # B telegram_update_id
         _s(message_id),  # C telegram_message_id
         _s(status),  # D status
-        _s(item.qr_code),  # E qr_code
-        _s(item.currency),  # F currency
-        _s(item.donor_name),  # G donor_name
-        _s(item.donor_email),  # H donor_email
-        _s(item.donation_amount),  # I donation_amount
-        _s(item.submitted_by),  # J submitted_by
-        _s(governor_name),  # K governor_name
-        _s(item.visual_proof_url),  # L visual_proof_url
+        _text(_s(item.qr_code)),  # E qr_code
+        _text(_s(item.currency)),  # F currency
+        _text(_s(item.donor_name)),  # G donor_name
+        _text(_s(item.donor_email)),  # H donor_email
+        _text(_s(item.donation_amount)),  # I donation_amount
+        _text(_s(item.submitted_by)),  # J submitted_by
+        _text(_s(governor_name)),  # K governor_name
+        _text(_s(item.visual_proof_url)),  # L visual_proof_url
         "" if qr_row is None else str(qr_row),  # M agroverse_qr_row
         "" if offchain_ref is None else str(offchain_ref),  # N offchain_tx_row
         _s(error_message),  # O error_message
@@ -671,8 +685,17 @@ def _write_pledge(row: list, target_row: int | None) -> int:
     """Append the pledge row, or fill the row this flow already claimed."""
     if target_row is None:
         return _append_and_locate(OPS_SHEET_ID, f"{_q(PLEDGE_TAB)}!A:O", row, PLEDGE_TAB)
-    for offset, value in enumerate(row):
-        sheets.update_cell(OPS_SHEET_ID, f"{_q(PLEDGE_TAB)}!{chr(65 + offset)}{target_row}", value)
+    # ONE request for A:O -- 15 update_cell calls burn 15x the write quota and can leave
+    # the row half-written if one of them fails.
+    sheets.batch_update(
+        OPS_SHEET_ID,
+        [
+            {
+                "range": f"{_q(PLEDGE_TAB)}!A{target_row}:O{target_row}",
+                "values": [list(row[:PLEDGE_WIDTH])],
+            }
+        ],
+    )
     return target_row
 
 
@@ -728,7 +751,7 @@ def release(intake: IntakeMeta) -> None:
     number = _claimed_row(intake.update_id)
     if number is None:
         return
-    sheets.update_cell(OPS_SHEET_ID, f"{_q(PLEDGE_TAB)}!B{number}", "")
+    sheets.batch_update(OPS_SHEET_ID, [{"range": f"{_q(PLEDGE_TAB)}!B{number}", "values": [[""]]}])
 
 
 def open_claims() -> list:

@@ -73,6 +73,7 @@ class FakeSheets:
         self.raise_tabs: set = set()
         self.appended: list = []
         self.updates: list = []
+        self.batch_updates: list = []
         self.next_row = 100
         self.drop_appended_rows = False
 
@@ -104,6 +105,14 @@ class FakeSheets:
     def update_cell(self, spreadsheet_id, a1_range, value, key_path=None):
         self.updates.append((spreadsheet_id, a1_range, value))
         return {}
+
+    def batch_update(self, spreadsheet_id, data, key_path=None):
+        self.batch_updates.append((spreadsheet_id, data))
+        return {}
+
+    def batched_rows(self):
+        """Every row written through batch_update, in order."""
+        return [d["values"][0] for _sid, data in self.batch_updates for d in data]
 
     def appended_in(self, tab):
         return [row for _sid, name, row in self.appended if name == tab]
@@ -143,6 +152,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(dm.sheets, "append_row_raw", sheets_fake.append_row_raw)
     monkeypatch.setattr(dm.sheets, "appended_rows", sheets_fake.appended_rows)
     monkeypatch.setattr(dm.sheets, "update_cell", sheets_fake.update_cell)
+    monkeypatch.setattr(dm.sheets, "batch_update", sheets_fake.batch_update)
     return sheets_fake
 
 
@@ -256,8 +266,11 @@ def test_iso_now_is_javascript_isoformat():
 
 
 def test_date_str_uses_the_script_timezone(monkeypatch):
+    """Default = the GAS project's appsscript.json zone (America/Bahia, UTC-3)."""
     monkeypatch.delenv(dm.SCRIPT_TIMEZONE_ENV, raising=False)
-    assert dm.date_str(datetime(2026, 12, 23, 3, 0, tzinfo=timezone.utc)) == "20261222"
+    assert dm.SCRIPT_TIMEZONE_DEFAULT == "America/Bahia"
+    # 01:00Z is still the previous day in Bahia but the same day in UTC.
+    assert dm.date_str(datetime(2026, 12, 23, 1, 0, tzinfo=timezone.utc)) == "20261222"
 
 
 def test_date_str_honours_an_env_timezone(monkeypatch):
@@ -730,19 +743,21 @@ def test_claim_is_idempotent(fake):
 def test_release_blanks_the_claim_update_id(fake):
     fake.tabs["DONATION PLEDGE"] = [["", "9001", "77", dm.CLAIMED]]
     dm.release(dm.IntakeMeta(text="", update_id="9001", message_id="77"))
-    assert fake.updates == [(dm.OPS_SHEET_ID, "'Donation Pledge'!B2", "")]
+    assert fake.batch_updates == [
+        (dm.OPS_SHEET_ID, [{"range": "'Donation Pledge'!B2", "values": [[""]]}])
+    ]
 
 
 def test_release_without_a_claim_does_nothing(fake):
     dm.release(dm.IntakeMeta(text="", update_id="9001", message_id="77"))
     dm.release(None)
-    assert fake.updates == []
+    assert fake.batch_updates == []
 
 
 def test_release_never_hands_back_a_terminal_row(fake):
     fake.tabs["DONATION PLEDGE"] = [["", "9001", "77", dm.STATUS_MINTED]]
     dm.release(dm.IntakeMeta(text="", update_id="9001", message_id="77"))
-    assert fake.updates == []
+    assert fake.batch_updates == []
 
 
 def test_open_claims_lists_only_open_claims(fake):
@@ -793,7 +808,7 @@ def test_handle_dry_run_reports_the_verdict_and_writes_nothing(fake):
     assert result["status"] == dm.STATUS_MINTED
     assert result["authority"] == "governor"
     assert fake.appended == []
-    assert fake.updates == []
+    assert fake.batch_updates == []
 
 
 def test_handle_refuses_without_an_intake_update_id(fake):
@@ -840,9 +855,15 @@ def test_handle_fills_the_claimed_row_instead_of_appending(fake):
     result = dm.handle(ctx(donation_text()))
     assert result["status"] == dm.STATUS_MINTED
     assert fake.appended_in("DONATION PLEDGE") == []
-    assert len(fake.updates) == dm.PLEDGE_WIDTH
-    assert fake.updates[3] == (dm.OPS_SHEET_ID, "'Donation Pledge'!D2", dm.STATUS_MINTED)
-    assert fake.updates[12][2] == "101"
+    assert len(fake.updates) == 0  # no per-cell writes at all
+    assert len(fake.batch_updates) == 1  # ONE request for the whole row
+    _sid, data = fake.batch_updates[0]
+    assert _sid == dm.OPS_SHEET_ID
+    assert data[0]["range"] == "'Donation Pledge'!A2:O2"
+    row = data[0]["values"][0]
+    assert len(row) == dm.PLEDGE_WIDTH
+    assert row[3] == dm.STATUS_MINTED
+    assert row[12] == "101"
 
 
 def test_handle_records_an_error_when_the_currency_row_vanishes(fake, monkeypatch):
@@ -970,3 +991,45 @@ def test_handle_dry_run_falls_back_to_the_text_signature(fake):
     result = dm.handle(ctx(donation_text(), dry_run=True, intake=False, submitter=None))
     assert result["status"] == dm.STATUS_MINTED
     assert result["authority"] == "governor"
+
+
+# ------------------------------------------------------------------ formula injection
+
+
+def test_text_guards_the_formula_prefixes():
+    assert dm._text("=HYPERLINK(1)") == "'=HYPERLINK(1)"
+    assert dm._text("+1") == "'+1"
+    assert dm._text("-1") == "'-1"
+    assert dm._text("@SUM(A1)") == "'@SUM(A1)"
+    assert dm._text("Jane Donor") == "Jane Donor"
+    assert dm._text(25) == 25  # numbers are never touched
+
+
+def test_formula_like_donor_text_is_written_as_text(fake):
+    """USER_ENTERED would evaluate '=HYPERLINK(1)' -- the cells must be written as text."""
+    result = dm.handle(
+        ctx(
+            donation_text(
+                donor_name="=HYPERLINK(1)",
+                donor_email="+evil@example.com",
+                landing_page="-2+3",
+            )
+        )
+    )
+    assert result["status"] == dm.STATUS_MINTED
+
+    qr_row = fake.appended_in("AGROVERSE QR CODES")[-1]
+    assert qr_row[1] == "'-2+3"  # B landing page
+    assert qr_row[11] == "'+evil@example.com"  # L donor email
+    assert qr_row[19] == 50.0  # T price stays a NUMBER
+
+    # the minted Donation Pledge row
+    pledge = fake.appended_in("DONATION PLEDGE")[0]
+    assert len(pledge) == dm.PLEDGE_WIDTH
+    assert pledge[6] == "'=HYPERLINK(1)"  # G donor name
+    assert pledge[7] == "'+evil@example.com"  # H donor email
+    assert pledge[8] == "50"  # I donation_amount, no formula prefix
+
+    ledger = fake.appended_in("TRANSACTIONS")[-1]
+    assert ledger[1].startswith("[DONATION MINT]")
+    assert ledger[3] == 1  # the +1 Pledge unit stays a NUMBER
