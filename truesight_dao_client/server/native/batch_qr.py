@@ -5,76 +5,85 @@ Python port of ``processQRCodeGenerationTelegramLogs`` in tokenomics
 ``google_app_scripts/1N6o00N9VtRK_L3e0NQXEsmC6QME1KObZdmdbJgo0Tbgj_7P-ElNL5THn/
 process_qr_code_generation_telegram_logs.js``.
 
-Scope: the SHEET PART ONLY -- see "Left on GAS" below.
+Per Telegram Chat Logs row tagged [BATCH QR CODE REQUEST] the Apps Script:
 
-What the Apps Script does, per Telegram Chat Logs row whose col G starts with
-``[BATCH QR CODE REQUEST]``:
-
-1. skip the message id when QR Code Generation col D already lists it;
+1. status gate (col J blank / 'Pending' / 'NEW') + skip a message id already on
+   QR Code Generation col D;
 2. resolve the reporter by matching the message's ``My Digital Signature`` line
    against Contributors Digital Signatures col E;
 3. append a 15-column row to QR Code Generation (A:O) with
    L = ``PENDING`` when Telegram Chat Logs col P reads ``success``, otherwise
-   L = ``NOT PROCESSED - sig verify failed`` plus the col N note;
-4. only when col P verified: create ``Quantity`` serialized rows on the
-   Agroverse QR codes tab, flip L -> ``PROCESSING`` with the batch id, stamp the
-   zip download URL into col J, write the first/last QR rows into cols H/I,
-   trigger the GitHub Actions zip/PNG pipeline (GAS only) and email the
-   requester (GAS only).
-
-Left on GAS (deliberately NOT ported)
-=====================================
-* QR PNG rendering and the ``batch_files/*.zip`` commit into
-  ``TrueSightDAO/lineage-assets`` (``triggerBatchGitHubWebhook`` + Actions).
-* The requester email (``sendEmailNotification``) and the Telegram notification.
-* ``syncProcessingQRCodeGenerationFromGitHub`` /
-  ``applyQrGenerationGithubProcessed_`` -- that heal loop reads GitHub commit
-  metadata, so it stays where the GitHub token lives.
+   L = ``NOT PROCESSED -- sig verify failed`` plus the col N note;
+4. only when col P verified: find the currency (Serializable TRUE) on Currencies,
+   auto-defining it from the request's inline define-fields when it is missing,
+   fail closed on a Currencies col F ledger that is not in Shipment Ledger
+   Listing col L, mint ``Quantity`` serialized rows on Agroverse QR codes
+   (26 cols A:Z), fire the GitHub ``repository_dispatch`` that renders the PNGs,
+   flip L -> ``PROCESSING`` with the batch id, stamp the zip URL into col J and
+   the first/last QR rows into cols H/I, then email the requester.
 
 Cron coexistence -- the claim is the intake row's status
 =======================================================
-Apps Script's only gate is "message id not already on QR Code Generation col D",
-so a claim cannot flip a cell the cron reads. As in KAN-315 the spec therefore
-declares ``intake_status = 'EDGAR CLAIMED'`` and :func:`claim` writes nothing:
-the submit route stamps that value into Telegram Chat Logs col J as it appends
-the intake row. :func:`release` restores 'Pending' but only while the cell still
-reads our claim, so a row already resolved is never re-exposed.
+The Apps Script's only gate is the intake row's col J. A claim runs BEFORE the
+intake row exists, so it cannot flip that cell; ``FlowSpec.intake_status`` is
+'EDGAR CLAIMED' and the submit route writes it into col J as it appends the row
+(KAN-315). :func:`claim` only decides whether to claim; :func:`release` puts
+'Pending' back only while the cell still reads our claim.
 
 The native audit row doubles as the GAS suppression guard: Apps Script skips any
-message id already on QR Code Generation col D, so once Edgar has written the
-row the cron will not re-process it.
+message id already on QR Code Generation col D, so once Edgar has written the row
+the cron will not re-process it.
 
 Sheets touched
 ==============
-Ops ``1qbZZ...`` -> Telegram Chat Logs (read A:S + the col J claim);
-Main Ledger ``1GE7P...`` -> QR Code Generation (read col D, append A:O, patch
-L/J/N/H/I), Agroverse QR codes (append via KAN-313's
-``donation_mint.qr_code_row``), Contributors Digital Signatures (read A:E).
+Ops ``1qbZZ...`` -> Telegram Chat Logs (read A:S + the col J claim) and
+QR Code Generation (read col D, append A:O, patch L/J/N/H/I);
+Main Ledger ``1GE7P...`` -> Currencies (read + auto-define append),
+Shipment Ledger Listing (read col L), Agroverse QR codes (read col A, append A:Z),
+Contributors Digital Signatures (read A:F).
+
+Left on GAS (deliberately NOT ported)
+=====================================
+* ``sendQRCodeGenerationNotification`` (:240) -- the Telegram chat message. Edgar
+  has no Telegram bot token, so the notification is skipped; the ledger row and
+  the requester email are the record of what happened.
+* ``applyQrGenerationGithubProcessed_`` / ``syncProcessingQRCodeGenerationFromGitHub``
+  -- the PROCESSING heal loop that reads GitHub commit metadata.
+
+Everything else, including the PNG pipeline trigger and the requester email, IS
+ported (see :func:`trigger_batch_github_webhook` and
+:func:`send_email_notification`).
 
 Deliberate differences from Apps Script
 =======================================
 * The reporter comes from the signature-VERIFIED submitter when Edgar has one
   (KAN-311); the signature lookup is only the fallback, because message text is
-  attacker controlled. Apps Script always uses the lookup.
-* The lookup prefers an ACTIVE row on Contributors Digital Signatures; Apps
-  Script takes the last row whose col E matches, ignoring status.
-* Field-label regexes tolerate an optional leading dash and trailing blanks, so
-  a hand-typed request parses like a formatted one.
-* A text value Sheets would read as a formula is written as text.
-* An append failure RAISES so the runner releases the claim, instead of logging
-  and skipping the row.
-* The Agroverse QR codes row layout is NOT re-derived here -- it is KAN-313's
-  ``donation_mint.qr_code_row``, the single owner of that 20-column shape.
+  attacker controlled.
+* A missing currency, a bad ledger or a QR-creation failure marks L=FAILED and
+  returns -- the audit row is terminal, exactly as the cron leaves it -- instead
+  of an unhandled throw.
+* Text Sheets would read as a formula is written as text.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import random
 import re
+import string
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
+from email.message import EmailMessage
+from zoneinfo import ZoneInfo
 
+import requests
+
+from ..config import get_settings
 from ..sheets import base as sheets
+from ..services import order_notification
+from . import currency_definition as cd
 from . import donation_mint
 from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
 
@@ -89,8 +98,21 @@ CHAT_LOGS_TAB = "Telegram Chat Logs"
 MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 QR_GEN_TAB = "QR Code Generation"
 QR_CODES_TAB = "Agroverse QR codes"
-SIGNATURES_TAB = "Contributors Digital Signatures"
 CURRENCIES_TAB = "Currencies"
+SIGNATURES_TAB = "Contributors Digital Signatures"
+SHIPMENT_LEDGER_LISTING_TAB = "Shipment Ledger Listing"
+
+# Apps Script constants (:32-:41)
+GITHUB_DISPATCH_REPO = "TrueSightDAO/tokenomics"
+ZIP_FILE_DOWNLOAD_BASE_URL = (
+    "https://raw.githubusercontent.com/TrueSightDAO/lineage-assets/main/batch_files/"
+)
+DISPATCH_EVENT_TYPE = "qr-code-batch-generation"
+GITHUB_PAT_ENV = "DAO_PROTOCOL_GITHUB_PAT"
+DEFAULT_GITHUB_ACTOR_TIMEOUT_S = 30.0
+
+# America/Bahia is the script timezone the QR value date is formatted in.
+QR_TZ = ZoneInfo("America/Bahia")
 
 # Telegram Chat Logs read window (Apps Script TELEGRAM_LOG_READ_LAST_COL = 18)
 CL_UPDATE_ID = 0  # A
@@ -101,17 +123,23 @@ CL_MESSAGE = 6  # G
 CL_CLAIM_STATUS = 9  # J
 CL_STATUS_DATE = 11  # L
 CL_SIGNATURE_VER = 15  # P
-CHAT_LOG_READ_LAST_COL = 18  # S
 
-# QR Code Generation: the 15 columns Apps Script appends
-QRG_MESSAGE_ID_COL = 3  # D
-QRG_STATUS_COL = 11  # L
-QRG_COLUMNS = 15
-
-# Contributors Digital Signatures (rows 2+, cols A:5)
+# Contributors Digital Signatures (rows 2+, cols A:F; email lives in col F)
 SIG_NAME_COL = 0  # A
 SIG_STATUS_COL = 3  # D
 SIG_VALUE_COL = 4  # E
+SIG_EMAIL_COL = 5  # F
+
+# Currencies (findCurrencyInAgroverse reads A:J)
+CUR_NAME_COL = 0  # A
+CUR_SERIALIZABLE_COL = 2  # C
+CUR_PRODUCT_IMAGE_COL = 3  # D
+CUR_LANDING_PAGE_COL = 4  # E
+CUR_LEDGER_COL = 5  # F
+CUR_FARM_NAME_COL = 6  # G
+CUR_STATE_COL = 7  # H
+CUR_COUNTRY_COL = 8  # I
+CUR_YEAR_COL = 9  # J
 
 SIG_VERIFIED_TOKEN = "success"
 STATUS_PENDING = "PENDING"
@@ -120,7 +148,9 @@ STATUS_FAILED = "FAILED"
 STATUS_SIG_FAILED = "NOT PROCESSED \u2014 sig verify failed"
 STATUS_CLAIMED = "EDGAR CLAIMED"
 STATUS_OPEN_FALLBACK = "Pending"
-QR_STATUS_MINTED = "MINTED"
+
+DEFAULT_FROM = "TrueSight DAO <admin+edgar@truesight.me>"
+EMAIL_SUBJECT = "QR Code Generation Complete - TrueSight DAO"
 
 
 def _q(tab: str) -> str:
@@ -166,52 +196,52 @@ def sig_failure_notes(raw_verification: object) -> str:
 
 _TEXT_FIELDS = (
     ("currency", r"-?\s*Currency:[ \t]*([^\n]*)"),
-    ("expected_zip_file", r"-?\s*Expected Zip File(?: Name)?:[ \t]*([^\n]*)"),
+    ("expected_zip_file", r"-?\s*Expected Zip File:[ \t]*([^\n]*)"),
     ("download_location", r"-?\s*Download Location:[ \t]*([^\n]*)"),
     ("manager_name", r"-?\s*Manager Name:[ \t]*([^\n]*)"),
     ("timestamp", r"-?\s*Timestamp:[ \t]*([^\n]*)"),
 )
 
-_QUANTITY = re.compile(r"-?\s*Quantity:[ \t]*([0-9][0-9,]*)", re.I)
+_QUANTITY = re.compile(r"-?\s*Quantity:[ \t]*([^\n]*)")
 _SIG = re.compile(r"My Digital Signature:\s*([\s\S]*?)(?:\n\s*Request Transaction ID:|$)", re.I)
 _REQ_ID = re.compile(r"Request Transaction ID:\s*([^\n]+)", re.I)
-_BATCH_ID = re.compile(r"-?\s*Batch ID:[ \t]*([^\n]*)", re.I)
 
 
 @dataclass
 class Details:
     """``extractCurrencyName`` / ``extractQuantity`` / ... collected in one pass."""
 
-    currency: str | None = None
+    currency: str = "Unknown"
     quantity: int = 0
     expected_zip_file: str | None = None
     download_location: str | None = None
     manager_name: str | None = None
     timestamp: str | None = None
-    batch_id: str | None = None
     digital_signature: str | None = None
     request_transaction_id: str | None = None
 
 
 def parse(message: str | None) -> Details:
+    """The ``extract*`` helpers, with their own 'Unknown' / 'N/A' / 0 defaults."""
     text = message or ""
     out = Details()
     for name, pattern in _TEXT_FIELDS:
-        found = re.search(pattern, text, re.I)
+        found = re.search(pattern, text, re.I | re.M)
         if found:
             setattr(out, name, found.group(1).strip())
     qty = _QUANTITY.search(text)
     if qty:
         out.quantity = _js_int(qty.group(1))
-    batch = _BATCH_ID.search(text)
-    if batch:
-        out.batch_id = batch.group(1).strip() or None
     sig = _SIG.search(text)
     if sig:
         out.digital_signature = sig.group(1).strip()
     req = _REQ_ID.search(text)
     if req:
         out.request_transaction_id = req.group(1).strip()
+    out.currency = out.currency or "Unknown"
+    out.expected_zip_file = out.expected_zip_file or "N/A"
+    out.download_location = out.download_location or "N/A"
+    out.manager_name = out.manager_name or ""
     return out
 
 
@@ -246,10 +276,22 @@ def find_contributor_by_signature(signature: str | None) -> str | None:
     return name or fallback
 
 
-def generated_message_ids() -> set:
-    """``getProcessedMessageIds`` -- QR Code Generation col D, trimmed."""
-    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(QR_GEN_TAB)}!D2:D") or []
-    return {_s(_cell(r, 0)) for r in rows if _s(_cell(r, 0))}
+def contributor_email_for_signature(signature: str | None) -> str | None:
+    """``getContributorEmailFromSignature`` (:1286) -- col E match -> col F email."""
+    want = _s(signature)
+    if not want:
+        return None
+    try:
+        rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(SIGNATURES_TAB)}!E2:F") or []
+    except Exception:  # noqa: BLE001 - Apps Script logs and returns null
+        logger.warning("batch_qr: contributor email lookup failed", exc_info=True)
+        return None
+    for row in rows:
+        if _s(_cell(row, 0)) == want:
+            email = _s(_cell(row, 1))
+            if email:
+                return email
+    return None
 
 
 def find_existing_qr_generation_row(message_id: str | None) -> int | None:
@@ -276,6 +318,452 @@ def chat_log_row(update_id: str | None) -> tuple | None:
     return None
 
 
+def get_telegram_submission_text_by_message_id(message_id: str | None) -> str:
+    """``getTelegramSubmissionTextByMessageId_`` (:940) -- chat logs col D -> col G."""
+    want = _s(message_id)
+    if not want:
+        return ""
+    try:
+        rows = sheets.get_values(OPS_SHEET_ID, f"{_q(CHAT_LOGS_TAB)}!D2:G") or []
+    except Exception:  # noqa: BLE001 - Apps Script logs and returns ''
+        logger.warning("batch_qr: submission-text lookup failed", exc_info=True)
+        return ""
+    for row in rows:
+        if _s(_cell(row, 0)) == want:
+            return _s(_cell(row, 3))
+    return ""
+
+
+# --------------------------------------------------------------------------- ledger guard
+
+
+def extract_ledger_id(url: object) -> str:
+    """``extractLedgerId_`` (:759) -- upper-cased ledger id, '' when underivable."""
+    s = _s(url)
+    if not s:
+        return ""
+    for pattern, prefix in (
+        (r"/shipments/([A-Za-z0-9_-]+)", ""),
+        (r"/agl([0-9]+)", "AGL"),
+        (r"/sunmint/([A-Za-z0-9_-]+)", ""),
+    ):
+        m = re.search(pattern, s, re.I)
+        if m:
+            return (prefix + m.group(1)).upper()
+    tail = re.sub(r"[?#].*$", "", s)
+    tail = re.sub(r"/+$", "", tail).split("/")[-1]
+    return tail.upper() if tail else ""
+
+
+def canonical_ledger_url(ledger_url: object) -> str:
+    """``canonicalLedgerUrl_`` (:837) -- agroverse.shop/aglN form, else the input."""
+    raw = _s(ledger_url)
+    if not raw:
+        return ""
+    if re.match(r"^https?://", raw, re.I) and not re.match(
+        r"^https?://(www\.)?agroverse\.shop(/|$)", raw, re.I
+    ):
+        return raw  # foreign host -- never rewrite someone else's URL
+    stripped = re.sub(r"[?#].*$", "", raw)
+    m = re.search(r"(?:/shipments)?/agl([0-9]+)(?:/index\.html)?/?$", stripped, re.I)
+    if not m:
+        return raw
+    return "https://agroverse.shop/agl" + m.group(1)
+
+
+def build_valid_ledger_listing() -> dict | None:
+    """``buildValidLedgerListing_`` (:855) -- id -> canonical col L URL.
+
+    Returns None (guard disabled) when the reference tab cannot be read, which is
+    the Apps Script's own deliberately fail-open semantics.
+    """
+    listing: dict = {}
+    try:
+        rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(SHIPMENT_LEDGER_LISTING_TAB)}!L2:L")
+    except Exception:  # noqa: BLE001 - guard disabled, as in Apps Script
+        logger.warning(
+            "batch_qr: Shipment Ledger Listing tab unreadable - ledger guard disabled",
+            exc_info=True,
+        )
+        return None
+    if rows is None:
+        logger.warning(
+            "batch_qr: tab %r not found - ledger guard disabled", SHIPMENT_LEDGER_LISTING_TAB
+        )
+        return None
+    for row in rows:
+        raw = _s(_cell(row, 0))
+        if not raw:
+            continue
+        ledger_id = extract_ledger_id(raw)
+        if ledger_id:
+            listing[ledger_id] = canonical_ledger_url(raw)
+    return listing
+
+
+def canonical_ledger_url_from_listing(ledger_url: object, listing: dict | None) -> str:
+    """``canonicalLedgerUrlFromListing_`` (:886)."""
+    ledger_id = extract_ledger_id(ledger_url)
+    if not ledger_id or not listing:
+        return ""
+    return listing.get(ledger_id, "")
+
+
+def validate_ledger_url(
+    ledger_url: object, valid_ids: dict | None, listing: dict | None
+) -> str | None:
+    """``validateLedgerUrl_`` (:794) -- None when valid, else the GAS reason string."""
+    if valid_ids is None:
+        return None  # guard disabled
+    raw = _s(ledger_url)
+    if not raw:
+        return "it is blank"
+    ledger_id = extract_ledger_id(raw)
+    if not ledger_id:
+        return 'cannot parse a ledger id from "' + raw + '"'
+    if ledger_id not in valid_ids:
+        return (
+            '"'
+            + raw
+            + '" resolves to ledger "'
+            + ledger_id
+            + '", which is not listed in '
+            + SHIPMENT_LEDGER_LISTING_TAB
+            + " col L"
+        )
+    canonical = canonical_ledger_url_from_listing(raw, listing)
+    if canonical and canonical != raw:
+        return (
+            '"'
+            + raw
+            + '" resolves to ledger "'
+            + ledger_id
+            + '" but is not the canonical '
+            + SHIPMENT_LEDGER_LISTING_TAB
+            + ' col L URL ("'
+            + canonical
+            + '"). '
+            "Agroverse QR codes col C must equal col L exactly (KAN-208)."
+        )
+    return None
+
+
+# --------------------------------------------------------------------------- currency
+
+
+def find_currency_in_agroverse(currency_name: str | None) -> dict | None:
+    """``findCurrencyInAgroverse`` (:905) -- a Serializable TRUE Currencies row.
+
+    Col C must read true/TRUE/True; a non-serializable currency cannot carry QR
+    codes, so it is treated as absent.
+    """
+    want = _s(currency_name).lower()
+    if not want:
+        return None
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A2:J") or []
+    for row in rows:
+        name = _s(_cell(row, CUR_NAME_COL))
+        serializable = _cell(row, CUR_SERIALIZABLE_COL)
+        is_serializable = serializable is True or _s(serializable).lower() == "true"
+        if name and is_serializable and name.lower() == want:
+            return {
+                "product_name": name,
+                "product_image": _s(_cell(row, CUR_PRODUCT_IMAGE_COL)),
+                "landing_page": _s(_cell(row, CUR_LANDING_PAGE_COL)),
+                "ledger": _s(_cell(row, CUR_LEDGER_COL)),
+                "farm_name": _s(_cell(row, CUR_FARM_NAME_COL)),
+                "state": _s(_cell(row, CUR_STATE_COL)),
+                "country": _s(_cell(row, CUR_COUNTRY_COL)),
+                "year": _s(_cell(row, CUR_YEAR_COL)),
+            }
+    return None
+
+
+def auto_define_currency_if_missing(request_text: str | None, currency_name: str | None) -> bool:
+    """``autoDefineCurrencyIfMissing_`` (:982) -- PR4 QR self-serve currency.
+
+    Writes a QR-ready Currencies row from the request's inline define-fields, but
+    only when the request carries Currency + Serializable=TRUE + Landing Page,
+    Ledger, Farm Name, State, Country, Year. Never touches an existing row.
+    The parse / serializable inference / insert / sort are
+    :mod:`currency_definition`'s own helpers (KAN-315) -- single source of truth.
+    """
+    if not request_text or not currency_name:
+        return False
+    try:
+        if cd.currency_definition_record_exists(currency_name):
+            return False  # already a row -- never overwrite
+        details = cd.parse(str(request_text))
+        details.currency = currency_name  # trust the QR-request name over the re-parse
+        if details.sku_product_id and details.serializable != "FALSE":
+            inferred = cd.resolve_serializable_from_sku_stock(details.sku_product_id)
+            if inferred is not None:
+                details.serializable = "TRUE" if inferred else "FALSE"
+        serializable = (details.serializable or "TRUE").upper() == "TRUE"
+        required = (
+            details.landing_page,
+            details.ledger,
+            details.farm_name,
+            details.state,
+            details.country,
+            details.year,
+        )
+        if not serializable or any(not value for value in required):
+            logger.info(
+                "batch_qr: autoDefineCurrencyIfMissing_ %r missing QR-ready fields "
+                "- not auto-defining",
+                currency_name,
+            )
+            return False
+        cd.insert_currency_definition_record(details)
+        cd.sort_currencies_az()
+        logger.info("batch_qr: auto-defined QR-ready Currencies row for %r", currency_name)
+        return True
+    except Exception:  # noqa: BLE001 - Apps Script logs and returns false
+        logger.warning("batch_qr: autoDefineCurrencyIfMissing_ failed", exc_info=True)
+        return False
+
+
+# --------------------------------------------------------------------------- QR values
+
+
+def qr_date_str() -> str:
+    """``Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd')``."""
+    return datetime.now(QR_TZ).strftime("%Y%m%d")
+
+
+def qr_year_prefix(year: str | None) -> str:
+    """``year || today.getFullYear().toString()``."""
+    return _s(year) or datetime.now(QR_TZ).strftime("%Y")
+
+
+def agroverse_qr_codes() -> list:
+    """Agroverse QR codes col A, rows 2+, non-empty, in sheet order."""
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(QR_CODES_TAB)}!A2:A") or []
+    return [_s(_cell(r, 0)) for r in rows if _s(_cell(r, 0))]
+
+
+def find_last_non_empty_row_in_column_a() -> int:
+    """``findLastNonEmptyRowInColumnA`` (:1074) -- 1 when there is no data row."""
+    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(QR_CODES_TAB)}!A2:A") or []
+    for index in range(len(rows) - 1, -1, -1):
+        if _s(_cell(rows[index], 0)):
+            return index + 2
+    return 1
+
+
+def find_next_running_number(year_prefix: str, date_str: str) -> int:
+    """``findNextRunningNumber`` (:1048) -- 1 + max n for THIS prefix + date."""
+    pattern = re.compile("^" + re.escape(year_prefix) + "_" + re.escape(date_str) + r"_(\d+)$")
+    max_number = 0
+    for code in agroverse_qr_codes():
+        m = pattern.match(code)
+        if m:
+            max_number = max(max_number, int(m.group(1)))
+    return max_number + 1
+
+
+def generate_qr_code_values(year: str | None, date_str: str, quantity: int) -> list:
+    """``generateQRCodeValue`` (:1036) applied ``quantity`` times.
+
+    ``<currencyData.year>_<today yyyyMMdd in America/Bahia>_<n>`` where n is 1 +
+    the highest running number already on Agroverse QR codes col A for that exact
+    prefix and date -- never a continuation of some other batch's numbering.
+    """
+    prefix = qr_year_prefix(year)
+    start = find_next_running_number(prefix, date_str)
+    return [f"{prefix}_{date_str}_{start + i}" for i in range(quantity)]
+
+
+def generate_batch_id() -> str:
+    """``generateBatchId`` (:1128) -- BATCH_<yyyyMMdd_HHmmss>_<6 upper alnum>."""
+    timestamp = datetime.now(QR_TZ).strftime("%Y%m%d_%H%M%S")
+    random_id = "".join(random.choice(string.ascii_uppercase + string.digits) for _ in range(6))
+    return f"BATCH_{timestamp}_{random_id}"
+
+
+def generate_zip_file_name(currency_name: str | None, batch_id: str) -> str:
+    """``generateZipFileName`` (:1136) -- cleaned currency name + batch id + .zip."""
+    clean = re.sub(r"[^a-zA-Z0-9\s]", "", _s(currency_name))
+    clean = re.sub(r"\s+", "_", clean)[:30]
+    return f"{clean}_{batch_id}.zip"
+
+
+# --------------------------------------------------------------------------- QR row
+
+
+def create_qr_code_row(qr_code_value: str, currency_data: dict, manager_name: str) -> list:
+    """``createQRCodeRow`` (:1093) -- 26 columns, A:Z.
+
+    A:T come from KAN-313's ``donation_mint.qr_code_row`` (the single owner of
+    that 20-column layout); U carries the manager and V:Z stay blank.
+    """
+    today = qr_date_str()
+    row = list(donation_mint.qr_code_row(qr_code_value, currency_data, today))
+    manager = _s(manager_name)
+    row.append(manager)  # U: Manager Name (GAS falls back to contributor, done by caller)
+    row.extend(["", "", "", "", ""])  # V: batch id, W: zip, X: email, Y: msg id, Z: source
+    return row
+
+
+def append_qr_rows(rows: list) -> None:
+    """Append every generated row in ONE Sheets append call."""
+    sheets.append_rows(
+        MAIN_LEDGER_ID, f"{_q(QR_CODES_TAB)}!A:Z", [[_text(v) for v in row] for row in rows]
+    )
+
+
+# --------------------------------------------------------------------------- pipeline
+
+
+def trigger_batch_github_webhook(
+    start_row: int,
+    end_row: int,
+    zip_file_name: str,
+    contributor_name: str,
+    message_id: str,
+    manager_name: str,
+) -> tuple:
+    """``triggerBatchGitHubWebhook`` (:1143) -- repository_dispatch, never raises.
+
+    Returns ``(success, message)`` with the Apps Script's own wording, including
+    the 'not configured' message when DAO_PROTOCOL_GITHUB_PAT is unset.
+    """
+    token = (os.environ.get(GITHUB_PAT_ENV) or "").strip()
+    if not token:
+        return (
+            False,
+            "GitHub token not configured. Please set GITHUB_TOKEN in Script Properties.",
+        )
+    payload = {
+        "event_type": DISPATCH_EVENT_TYPE,
+        "client_payload": {
+            "start_row": str(start_row),
+            "end_row": str(end_row),
+            "zip_file_name": zip_file_name,
+            "contributor_name": contributor_name or "",
+            "manager_name": _s(manager_name) or (contributor_name or ""),
+            "message_id": _s(message_id),
+            "timestamp": datetime.now(QR_TZ).isoformat(),
+        },
+    }
+    url = f"https://api.github.com/repos/{GITHUB_DISPATCH_REPO}/dispatches"
+    try:
+        resp = requests.post(
+            url,
+            headers={
+                "Authorization": f"token {token}",
+                "Accept": "application/vnd.github.v3+json",
+                "Content-Type": "application/json",
+                "User-Agent": "TrueSightDAO-Edgar-QRCodeGenerator",
+            },
+            data=json.dumps(payload),
+            timeout=DEFAULT_GITHUB_ACTOR_TIMEOUT_S,
+        )
+        if resp.status_code == 204:
+            return (
+                True,
+                f"Batch GitHub Actions webhook triggered successfully for rows "
+                f"{start_row}-{end_row}. Workflow will generate QR codes and create zip file.",
+            )
+        return (
+            False,
+            f"Failed to trigger batch webhook. Response: {resp.status_code} - {resp.text}",
+        )
+    except Exception as exc:  # noqa: BLE001 - Apps Script returns, never throws
+        logger.warning("batch_qr: GitHub dispatch failed", exc_info=True)
+        return (False, f"Error triggering batch webhook: {exc}")
+
+
+# --------------------------------------------------------------------------- email
+
+
+def email_body(
+    currency_name: str,
+    quantity: int,
+    batch_id: str,
+    zip_file_name: str,
+    zip_file_url: str,
+    start_line: int,
+    end_line: int,
+) -> str:
+    """``sendEmailNotification``'s body (:1330), verbatim."""
+    return "\n".join(
+        [
+            "Your QR code generation request has been completed successfully!",
+            "",
+            "\U0001f4e6 Request Details:",
+            f"- Currency: {currency_name}",
+            f"- Quantity: {quantity} QR codes",
+            f"- Batch ID: {batch_id}",
+            "",
+            "\U0001f4ca Generated Records:",
+            f"- Starting Line: {start_line}",
+            f"- Ending Line: {end_line}",
+            f"- Total Records: {end_line - start_line + 1}",
+            "",
+            "\U0001f517 Download Information:",
+            f"- Zip File: {zip_file_name}",
+            f"- Download URL: {zip_file_url}",
+            "",
+            f"\U0001f4c5 Completed: {datetime.now(QR_TZ).isoformat()}",
+            "",
+            "You can now download the zip file containing all your generated QR codes "
+            "from the link above.",
+            "",
+            "Best regards,",
+            "TrueSight DAO QR Code System",
+        ]
+    )
+
+
+def send_email_notification(
+    to_email: str,
+    currency_name: str,
+    quantity: int,
+    batch_id: str,
+    zip_file_name: str,
+    zip_file_url: str,
+    start_line: int,
+    end_line: int,
+) -> bool:
+    """``sendEmailNotification`` (:1330) via ``order_notification._gmail_send``.
+
+    Same pattern as ``services/tree_planted_notification._send``: no token on the
+    box or a send failure is logged and returns False -- an email never fails a
+    committed mint.
+    """
+    settings = get_settings()
+    token_path = (getattr(settings, "gmail_token_json", "") or "").strip()
+    if not token_path or not os.path.isfile(token_path):
+        logger.info("batch_qr: QR-complete email skipped: Gmail token not found")
+        return False
+    msg = EmailMessage()
+    msg["To"] = to_email
+    msg["From"] = (getattr(settings, "tree_notification_from", "") or "").strip() or DEFAULT_FROM
+    msg["Subject"] = EMAIL_SUBJECT
+    msg.set_content(
+        email_body(
+            currency_name,
+            quantity,
+            batch_id,
+            zip_file_name,
+            zip_file_url,
+            start_line,
+            end_line,
+        )
+    )
+    try:
+        order_notification._gmail_send(
+            msg, token_path, float(getattr(settings, "gmail_timeout_s", 30.0) or 30.0)
+        )
+    except Exception:  # noqa: BLE001 - never fail a mint over an email
+        logger.warning("batch_qr: QR-complete email failed (%s)", to_email, exc_info=True)
+        return False
+    logger.info("batch_qr: QR-complete email sent (%s)", to_email)
+    return True
+
+
 # --------------------------------------------------------------------------- writers
 
 
@@ -299,7 +787,7 @@ def qr_generation_row(
         contributor_name,  # E - Contributor Name
         message_text,  # F - Contribution Made
         _cell(chat_row, CL_STATUS_DATE),  # G - Status date
-        "",  # H - Agroverse QR starting line (filled after generation)
+        "",  # H - Agroverse QR starting line
         "",  # I - Agroverse QR ending line
         "",  # J - Zip file download URL
         expected_zip_file,  # K - Zip file name
@@ -324,7 +812,7 @@ def set_qr_generation_status(
     start_row: int | None = None,
     end_row: int | None = None,
 ) -> bool:
-    """``updateQRCodeGenerationStatus`` + the J/H/I stamps, in one batch_update."""
+    """``updateQRCodeGenerationStatus`` (:538) + the J / H / I stamps."""
     row = find_existing_qr_generation_row(message_id)
     if row is None:
         logger.warning("batch_qr: no QR Code Generation row for message %s", message_id)
@@ -342,94 +830,96 @@ def set_qr_generation_status(
     return True
 
 
-# --------------------------------------------------------------------------- QR rows
-# --------------------------------------------------------------------------- QR rows
-
-CURRENCY_COLS = {
-    "product_image": 3,  # D
-    "landing_page": 4,  # E
-    "ledger": 5,  # F
-    "farm_name": 6,  # G
-    "state": 7,  # H
-    "country": 8,  # I
-    "year": 9,  # J
-}
+# --------------------------------------------------------------------------- mint
 
 
-def agroverse_qr_codes() -> list:
-    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(QR_CODES_TAB)}!A2:A") or []
-    return [_s(_cell(r, 0)) for r in rows if _s(_cell(r, 0))]
+@dataclass
+class MintResult:
+    """``createQRCodeRecordsInAgroverse``'s return object."""
+
+    success: bool = False
+    error: str = ""
+    batch_id: str = ""
+    zip_file_name: str = ""
+    zip_file_url: str = ""
+    start_row: int = 0
+    end_row: int = 0
+    codes: list = field(default_factory=list)
+    webhook_triggered: bool = False
+    webhook_message: str = ""
 
 
-def last_qr_code_tail():
-    """(prefix, n) of the last populated Agroverse QR codes col A value.
+def create_qr_records(
+    details: Details,
+    contributor_name: str,
+    message_id: str,
+    manager_name: str,
+    request_text: str | None = None,
+) -> MintResult:
+    """``createQRCodeRecordsInAgroverse`` (:653).
 
-    AGROVERSE_QR_CODE_BATCH_GENERATION.md: a serialized code ends in ``_<n>``
-    (e.g. ``2024OSCAR_20260121_12``). The next batch continues that sequence,
-    which is what ``findNextRunningNumber`` computes from the sheet.
+    Fails closed on a missing/non-serializable currency and on a Currencies col F
+    ledger that does not resolve to Shipment Ledger Listing col L, with the Apps
+    Script's own messages.
     """
-    for code in reversed(agroverse_qr_codes()):
-        m = re.match(r"^(.*_)(\d+)$", code)
-        if m:
-            return m.group(1), int(m.group(2))
-    return None
+    currency_name = details.currency or "Unknown"
+    currency_data = find_currency_in_agroverse(currency_name)
+    if currency_data is None:
+        text = _s(request_text) or get_telegram_submission_text_by_message_id(message_id)
+        if auto_define_currency_if_missing(text, currency_name):
+            currency_data = find_currency_in_agroverse(currency_name)
+    if currency_data is None:
+        return MintResult(success=False, error=f"Currency not found: {currency_name}")
 
+    # Fail closed on a bad Ledger (AGROVERSE_QR_LEDGER_COLUMN.md).
+    listing = build_valid_ledger_listing()
+    valid_ids = None if listing is None else {k: True for k in listing}
+    ledger_problem = validate_ledger_url(currency_data.get("ledger"), valid_ids, listing)
+    if ledger_problem:
+        return MintResult(
+            success=False,
+            error=(
+                'Refusing to mint "' + currency_name + '": Currencies col F (ledger) is '
+                "invalid - " + ledger_problem + ". Point that Currencies row at a ledger "
+                "listed in " + SHIPMENT_LEDGER_LISTING_TAB + " col L before generating QR codes."
+            ),
+        )
+    # Normalise to the exact col L string before it reaches col C (KAN-208).
+    currency_data["ledger"] = canonical_ledger_url_from_listing(
+        currency_data.get("ledger"), listing
+    ) or canonical_ledger_url(currency_data.get("ledger"))
 
-def next_qr_codes(quantity: int) -> list:
-    """The ``quantity`` next serialized codes, continuing the last batch prefix."""
+    # GAS quirk kept: the zip name falls back to a FRESH batch id, so the name and
+    # the Batch ID in the notes can differ when Expected Zip File is absent.
+    zip_file_name = details.expected_zip_file or generate_zip_file_name(
+        currency_name, generate_batch_id()
+    )
+    batch_id = generate_batch_id()
+    manager_for_sheet = _s(manager_name) or contributor_name
+    quantity = details.quantity
     if quantity <= 0:
-        raise NotApplicable("Quantity is missing or zero")
-    tail = last_qr_code_tail()
-    if tail is None:
-        raise NotApplicable("no existing QR prefix on the Agroverse QR codes tab")
-    prefix, last = tail
-    return [f"{prefix}{last + i + 1}" for i in range(quantity)]
+        return MintResult(success=False, error="Quantity must be at least 1")
 
+    start_row = find_last_non_empty_row_in_column_a() + 1
+    codes = generate_qr_code_values(currency_data.get("year"), qr_date_str(), quantity)
+    rows = [create_qr_code_row(code, currency_data, manager_for_sheet) for code in codes]
+    append_qr_rows(rows)  # ONE append for the whole batch
 
-def currency_data_for(currency_name: str | None) -> dict:
-    """The Currencies row for this currency, in ``qr_code_row``'s dict shape.
-
-    A currency that is not on the Currencies tab yields just the product name --
-    the same request Apps Script answers with ``autoDefineCurrencyIfMissing_``.
-    """
-    name = _s(currency_name)
-    if not name:
-        return {}
-    rows = sheets.get_values(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A2:V") or []
-    for row in rows:
-        if _s(_cell(row, 0)).lower() == name.lower():
-            out = {key: _s(_cell(row, idx)) for key, idx in CURRENCY_COLS.items()}
-            out["product_name"] = _s(_cell(row, 0))
-            return out
-    return {"product_name": name}
-
-
-def qr_code_today(details: "Details") -> str:
-    """``today`` for ``qr_code_row`` col J -- yyyymmdd."""
-    found = re.search(r"(\d{4})-(\d{2})-(\d{2})", _s(details.timestamp))
-    if found:
-        return "".join(found.groups())
-    return datetime.now(timezone.utc).strftime("%Y%m%d")
-
-
-def create_agroverse_qr_rows(
-    details: "Details", contributor_name: str, message_id: str, manager_name: str
-) -> tuple:
-    """``createQRCodeRecordsInAgroverse`` -- append the codes, report first/last row.
-
-    The 20-column Agroverse QR codes row is built by KAN-313's
-    ``donation_mint.qr_code_row`` -- the layout is never re-derived here.
-    """
-    codes = next_qr_codes(details.quantity)
-    data = currency_data_for(details.currency)
-    today = qr_code_today(details)
-    before = len(agroverse_qr_codes())
-    for code in codes:
-        row = donation_mint.qr_code_row(code, data, today)
-        sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(QR_CODES_TAB)}!A:T", row)
-    start_row = before + 2  # +1 header row, +1 for the first appended row
-    end_row = start_row + len(codes) - 1
-    return codes, start_row, end_row
+    end_row = start_row + quantity - 1
+    webhook_ok, webhook_message = trigger_batch_github_webhook(
+        start_row, end_row, zip_file_name, contributor_name, message_id, manager_for_sheet
+    )
+    return MintResult(
+        success=True,
+        batch_id=batch_id,
+        zip_file_name=zip_file_name,
+        zip_file_url=ZIP_FILE_DOWNLOAD_BASE_URL + zip_file_name,
+        start_row=start_row,
+        end_row=end_row,
+        codes=codes,
+        webhook_triggered=webhook_ok,
+        webhook_message=webhook_message,
+    )
 
 
 # --------------------------------------------------------------------------- claim
@@ -450,10 +940,10 @@ def claim(meta: IntakeMeta) -> None:
     """Decide the claim; the route then writes ``intake_status`` into col J.
 
     Nothing is written here -- the intake row does not exist yet. A message with
-    neither a Currency nor a Quantity is not a request; leave it to GAS.
+    neither a Currency nor a Quantity is not a request; leave it to Apps Script.
     """
     details = parse(meta.text)
-    if not details.currency and not details.quantity:
+    if details.currency == "Unknown" and not details.quantity:
         raise NotApplicable("no Currency/Quantity fields; Apps Script cannot use it either")
 
 
@@ -491,18 +981,23 @@ class Plan:
     manager: str = ""
     signature_verified: bool = False
     batch_id: str = ""
+    zip_file_name: str = ""
     start_row: int = 0
     end_row: int = 0
     reason: str = ""
     qr_gen_row: int | None = None
     qr_codes: list = field(default_factory=list)
+    webhook_triggered: bool = False
+    webhook_message: str = ""
+    email_sent: bool = False
+    email_to: str = ""
     values: list = field(default_factory=list)
 
 
 def handle(ctx: NativeContext) -> Plan:
     text = ctx.text or ""
     details = parse(text)
-    plan = Plan(currency=details.currency or "", quantity=details.quantity)
+    plan = Plan(currency=details.currency, quantity=details.quantity)
     if not text.lstrip().startswith(TAG):
         raise NotApplicable("not a [BATCH QR CODE REQUEST] message")
 
@@ -522,24 +1017,21 @@ def handle(ctx: NativeContext) -> Plan:
         details.digital_signature
     )
     contributor = contributor or "Unknown"  # Apps Script's own default
-    manager = details.manager_name or contributor
+    manager = _s(details.manager_name) or contributor
     plan.contributor = contributor
     plan.manager = manager
 
     sig_raw = _cell(chat_row, CL_SIGNATURE_VER)
     verified = is_signature_verification_success(sig_raw)
     plan.signature_verified = verified
-    status = STATUS_PENDING if verified else STATUS_SIG_FAILED
-    notes = "" if verified else sig_failure_notes(sig_raw)
-
     values = qr_generation_row(
         chat_row=chat_row,
         contributor_name=contributor,
         message_text=text,
-        status=status,
-        expected_zip_file=details.expected_zip_file or "",
-        download_location=details.download_location or "",
-        processing_notes=notes,
+        status=STATUS_PENDING if verified else STATUS_SIG_FAILED,
+        expected_zip_file=details.expected_zip_file or "N/A",
+        download_location=details.download_location or "N/A",
+        processing_notes="" if verified else sig_failure_notes(sig_raw),
         manager_name=manager,
     )
     append_qr_generation_row(values)
@@ -548,7 +1040,9 @@ def handle(ctx: NativeContext) -> Plan:
 
     if not verified:
         plan.outcome = STATUS_SIG_FAILED
-        plan.reason = f"Telegram Chat Logs col P is not '{SIG_VERIFIED_TOKEN}' ({_s(sig_raw) or 'blank'})"
+        plan.reason = (
+            f"Telegram Chat Logs col P is not '{SIG_VERIFIED_TOKEN}' ({_s(sig_raw) or 'blank'})"
+        )
         logger.info(
             "batch_qr: audit row written, generation skipped (sig verify %s) for message %s",
             _s(sig_raw) or "blank",
@@ -557,29 +1051,63 @@ def handle(ctx: NativeContext) -> Plan:
         return plan
 
     try:
-        codes, start_row, end_row = create_agroverse_qr_rows(details, contributor, message_id, manager)
-    except Exception as exc:
-        logger.warning("batch_qr: QR creation failed for %s", message_id, exc_info=True)
-        set_qr_generation_status(
-            message_id, STATUS_FAILED, processing_notes=f"Failed to create QR codes: {exc}"
-        )
-        raise
+        result = create_qr_records(details, contributor, message_id, manager, request_text=text)
+    except Exception as exc:  # noqa: BLE001 - Apps Script catches and marks FAILED
+        logger.warning("batch_qr: QR creation raised for %s", message_id, exc_info=True)
+        result = MintResult(success=False, error=str(exc))
 
-    plan.qr_codes = codes
-    plan.start_row = start_row
-    plan.end_row = end_row
-    plan.batch_id = details.batch_id or f"{_s(message_id)}-{_s(details.timestamp)}".strip("-")
+    if not result.success:
+        set_qr_generation_status(
+            message_id, STATUS_FAILED, processing_notes=f"Failed to create QR codes: {result.error}"
+        )
+        plan.outcome = STATUS_FAILED
+        plan.reason = result.error
+        logger.warning("batch_qr: %s failed for message %s", result.error, message_id)
+        return plan
+
+    plan.qr_codes = list(result.codes)
+    plan.batch_id = result.batch_id
+    plan.zip_file_name = result.zip_file_name
+    plan.start_row = result.start_row
+    plan.end_row = result.end_row
+    plan.webhook_triggered = result.webhook_triggered
+    plan.webhook_message = result.webhook_message
     plan.outcome = STATUS_PROCESSING
+
+    notes = f"QR codes created in Agroverse spreadsheet. Batch ID: {result.batch_id}. " + (
+        "GitHub webhook triggered successfully."
+        if result.webhook_triggered
+        else "GitHub webhook failed: " + result.webhook_message
+    )
     set_qr_generation_status(
         message_id,
         STATUS_PROCESSING,
-        processing_notes=(
-            f"QR codes created in Agroverse spreadsheet. Batch ID: {plan.batch_id}. "
-            "GitHub zip/PNG pipeline left on GAS (triggerBatchGitHubWebhook not ported)."
-        ),
-        start_row=start_row,
-        end_row=end_row,
+        processing_notes=notes,
+        zip_file_url=result.zip_file_url,
+        start_row=result.start_row,
+        end_row=result.end_row,
     )
+
+    email = contributor_email_for_signature(details.digital_signature)
+    if email:
+        plan.email_to = email
+        plan.email_sent = send_email_notification(
+            email,
+            details.currency,
+            details.quantity,
+            result.batch_id,
+            result.zip_file_name,
+            result.zip_file_url,
+            result.start_row,
+            result.end_row,
+        )
+    else:
+        logger.info(
+            "batch_qr: no contributor email for signature -- notification skipped (message %s)",
+            message_id,
+        )
+    # The Telegram sendQRCodeGenerationNotification (:240) is deliberately not ported:
+    # Edgar has no Telegram bot token, so the notification is skipped.
     return plan
 
 
