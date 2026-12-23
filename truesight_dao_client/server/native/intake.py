@@ -71,6 +71,18 @@ def intake_marker(names: tuple[str, ...]) -> str | None:
     return None
 
 
+def intake_status(names: tuple[str, ...]) -> str | None:
+    """KAN-315: the col J value the intake row must carry for the claims in ``names``.
+
+    None when no claimed flow declares one. Never raises.
+    """
+    for name in names:
+        spec = REGISTRY.get(name)
+        if spec is not None and spec.intake_status:
+            return spec.intake_status
+    return None
+
+
 def release(meta: IntakeMeta, names: tuple[str, ...]) -> None:
     """Undo the claims in ``names`` so Apps Script processes ``meta``. Never raises."""
     if not names:

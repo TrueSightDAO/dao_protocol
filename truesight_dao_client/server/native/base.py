@@ -125,6 +125,10 @@ class FlowSpec:
     # row itself. The submit route writes this value into col R as the row is appended
     # (a claim cannot: the row does not exist yet). Empty for every other flow.
     intake_marker: str = ""
+    # KAN-315: the same idea for a cron whose only gate is the intake row's col J
+    # status. The submit route writes this value into col J (instead of 'Pending') as
+    # the row is appended, so the cron's own status gate skips the row. Empty otherwise.
+    intake_status: str = ""
 
 
 class NotApplicable(Exception):

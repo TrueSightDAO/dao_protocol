@@ -770,6 +770,9 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
             marker = native_intake.intake_marker(claimed)
             if marker:
                 id_kwargs["api_response"] = marker
+            claim_status = native_intake.intake_status(claimed)
+            if claim_status:
+                id_kwargs["status"] = claim_status
         try:
             message_id = telegram_raw_log.add_record(
                 text or "[No Text Provided]",
