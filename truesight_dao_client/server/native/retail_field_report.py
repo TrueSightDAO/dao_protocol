@@ -5,7 +5,8 @@ Port of Apps Script project ``1NpHrKJW8Q4suu6-f5gXQcbjHqUZtGOG-KcIf81M1GG8lDShm5
 * ``process_retail_field_reports_telegram_logs.js`` -- the scanner
   (``processRetailFieldReportsFromTelegramChatLogs``)
 * ``Code.js`` -- ``updateStoreStatus`` (:1059), ``appendStoresVisitsFieldReportRow_``
-  (:792), ``linkFieldReportUrlsToDappRemarks_`` (:938), ``SPREADSHEET_ID`` (:120)
+  (:792), ``ensureDappRemarksSheet_`` (:890), ``linkFieldReportUrlsToDappRemarks_``
+  (:938), ``logDappSubmission_`` (:994), ``SPREADSHEET_ID`` (:120)
 
 DEDUPE KEY -- the thing the first cut of this port got wrong
 ------------------------------------------------------------
@@ -18,18 +19,32 @@ The GAS dedupes on **the event body's own ``Update ID`` field** (``fields.update
     if (seenUpdateIds[updateId]) { skipped++; continue; }
 
 It builds ``seenUpdateIds`` from **Stores Visits Field Reports** col G of the Hit List
-workbook, so the append itself is the dedupe log. Every claim / release / open_claims /
-handle below keys on ``parse(text)["update_id"]``, and an event with NO ``Update ID``
-is ``NotApplicable`` -- the GAS skips those, so claiming one would strand a claim row
-the cron can never clear.
+workbook, so the report row itself IS the dedupe log. Every claim / release /
+open_claims / handle below keys on ``parse(text)["update_id"]``, and an event with NO
+``Update ID`` is ``NotApplicable`` -- the GAS skips those, so claiming one would strand
+a claim row the cron can never clear.
 
 The gate lives on the DESTINATION tab, so the claim must be a row appended THERE before
 the intake row lands: that is the ``contributor_add`` family (KAN-314, PR #271), not
 the ``intake_status`` / col-J family (KAN-315, PR #273), which only works for a cron
 whose gate reads a status column of the intake row itself.
 
-Rollout: registered with mode ``off`` like every other ported flow. See
-``_log_dapp_submission_`` for the ONE helper still unported -- do not arm before it.
+CLAIM -> REPORT, no second row
+------------------------------
+``claim`` appends a bare marker row (col G only). ``handle`` FILLS that same row with
+the 14 cells in ONE ``batch_update`` instead of appending again -- otherwise every
+event would leave a stranded claim row beside its report. Only when no row carries the
+update id at all does ``handle`` append; a row that already holds a report makes the
+event ``NotApplicable`` (the GAS ``if (seenUpdateIds[updateId]) continue``).
+
+WRITE SHAPE
+-----------
+The GAS issues one ``setValue`` per cell. Here the Hit List cell writes of
+``update_store_status`` (and the two DApp Remarks link cells) are collected into a
+single ``sheets.batch_update``; only the header-creation writes stay separate, which is
+what the GAS ``sheet.getRange(1, ...).setValue(header)`` calls are anyway.
+
+Rollout: registered with mode ``off`` like every other ported flow.
 """
 
 from __future__ import annotations
@@ -54,6 +69,19 @@ HIT_LIST_ID = "1eiqZr3LW-qEI6Hmy0Vrur_8flbRwxwA7jXVrbUnHbvc"
 HIT_LIST_TAB = "Hit List"
 REPORTS_TAB = "Stores Visits Field Reports"
 DAPP_REMARKS_TAB = "DApp Remarks"
+
+# ensureDappRemarksSheet_ (Code.js:890)
+DAPP_BASE_HEADERS = [
+    "Submission ID",
+    "Shop Name",
+    "Status",
+    "Remarks",
+    "Submitted By",
+    "Submitted At",
+    "Processed",
+    "Processed At",
+]
+DAPP_LINK_HEADERS = ["Update ID", "Attachment Raw URL", "Attachment GitHub URL"]
 
 # appendStoresVisitsFieldReportRow_ appends exactly 14 cells (A:N); the scanner reads
 # the dedupe id back as index 6 -> col G.
@@ -186,15 +214,14 @@ def _is_claim(row: list) -> bool:
     return all(not _s(_cell(row, i)) for i in range(REPORTS_WIDTH) if i != DEDUP_COL)
 
 
-def append_stores_visits_field_report_row_(params: dict) -> str:
-    """``appendStoresVisitsFieldReportRow_`` (Code.js:792) -- the exact 14-cell layout.
+def _report_row_values(params: dict, attachment_id: str) -> list:
+    """The literal 14-cell A:N array of ``appendStoresVisitsFieldReportRow_`` (:792).
 
     ``[nowIso, attachmentId, store_key, shop_name, email, hit_list_row, update_id,
     digital_signature, filename_original, mime_type, github_path, github_blob_url,
     github_raw_url, remarks]``
     """
-    attachment_id = str(uuid.uuid4())
-    row = [
+    return [
         _now_iso(),
         attachment_id,
         _text(_s(params.get("store_key"))),
@@ -210,8 +237,127 @@ def append_stores_visits_field_report_row_(params: dict) -> str:
         _text(_s(params.get("github_raw_url"))),
         _text(_s(params.get("remarks"))),
     ]
-    sheets.append_row_raw(HIT_LIST_ID, f"{_q(REPORTS_TAB)}!A:N", row)
+
+
+def append_stores_visits_field_report_row_(params: dict) -> str:
+    """``appendStoresVisitsFieldReportRow_`` (Code.js:792) -- exact 14-cell layout."""
+    attachment_id = str(uuid.uuid4())
+    sheets.append_row_raw(
+        HIT_LIST_ID,
+        f"{_q(REPORTS_TAB)}!A:N",
+        _report_row_values(params, attachment_id),
+    )
     return attachment_id
+
+
+def fill_stores_visits_field_report_row_(row_num: int, params: dict) -> str:
+    """Fill OUR claim row with the 14 cells -- ONE batch_update, never a second row."""
+    attachment_id = str(uuid.uuid4())
+    sheets.batch_update(
+        HIT_LIST_ID,
+        [
+            {
+                "range": f"{_q(REPORTS_TAB)}!A{row_num}:N{row_num}",
+                "values": [_report_row_values(params, attachment_id)],
+            }
+        ],
+    )
+    return attachment_id
+
+
+def _ensure_dapp_remarks_sheet() -> list:
+    """``ensureDappRemarksSheet_`` (Code.js:890) -- create the tab, add link headers.
+
+    Returns the header names (``dappRemarksHeaderNames_``).
+    """
+    exists = True
+    try:
+        rows = sheets.get_values(HIT_LIST_ID, f"{_q(DAPP_REMARKS_TAB)}!A1:AZ") or []
+    except Exception:  # noqa: BLE001 -- the tab does not exist yet
+        rows = []
+        exists = False
+
+    if not exists:
+        sheets.sheets_service().spreadsheets().batchUpdate(
+            spreadsheetId=HIT_LIST_ID,
+            body={
+                "requests": [
+                    {"addSheet": {"properties": {"title": DAPP_REMARKS_TAB}}}
+                ]
+            },
+        ).execute()
+        headers = list(DAPP_BASE_HEADERS) + list(DAPP_LINK_HEADERS)
+        sheets.append_row_raw(
+            HIT_LIST_ID, f"{_q(DAPP_REMARKS_TAB)}!A1", headers
+        )
+        return headers
+
+    headers = [_s(h) for h in (rows[0] if rows else [])]
+    next_col = max((len(r) for r in rows), default=0) + 1
+    for link_header in DAPP_LINK_HEADERS:
+        if link_header not in headers:
+            sheets.update_cell(
+                HIT_LIST_ID, _a1(DAPP_REMARKS_TAB, 1, next_col), link_header
+            )
+            headers.append(link_header)
+            next_col += 1
+    return headers
+
+
+def log_dapp_submission_(
+    shop_name: str,
+    status: str,
+    remarks: str,
+    submitted_by: str,
+    processed,
+    update_id: str,
+    attach_raw: str,
+    attach_blob: str,
+) -> str:
+    """``logDappSubmission_`` (Code.js:994) -- append the DApp Remarks submission row.
+
+    The row is built by walking the live header row: a header that has no entry in the
+    colMap is left blank. ``processed === null`` -> ``Processed = 'Status Applied'``
+    with no timestamp, which is how ``updateStoreStatus`` calls it (:1217) -- that
+    ``Update ID`` is what ``linkFieldReportUrlsToDappRemarks_`` later matches on.
+    """
+    headers = _ensure_dapp_remarks_sheet()
+    if not headers:
+        raise RuntimeError("DApp Remarks sheet has no header row")
+
+    submission_id = str(uuid.uuid4())
+    submitted_at = _now_iso()
+    processed_at = ""
+    if processed is True:
+        processed_flag = "Yes"
+        processed_at = submitted_at
+    elif processed is None:
+        processed_flag = "Status Applied"
+    else:
+        processed_flag = "No"
+
+    col_map = {
+        "Submission ID": submission_id,
+        "Shop Name": shop_name or "",
+        "Status": status or "",
+        "Remarks": remarks or "",
+        "Submitted By": submitted_by or "",
+        "Submitted At": submitted_at,
+        "Processed": processed_flag,
+        "Processed At": processed_at,
+        "Update ID": _s(update_id),
+        "Attachment Raw URL": _s(attach_raw),
+        "Attachment GitHub URL": _s(attach_blob),
+    }
+    row = [
+        _text(col_map[header]) if header in col_map else "" for header in headers
+    ]
+    sheets.append_row_raw(
+        HIT_LIST_ID,
+        f"{_q(DAPP_REMARKS_TAB)}!A:{_col_letter(len(headers))}",
+        row,
+    )
+    return submission_id
 
 
 def link_field_report_urls_to_dapp_remarks_(
@@ -222,6 +368,7 @@ def link_field_report_urls_to_dapp_remarks_(
     Walks **DApp Remarks** bottom-up for the matching ``Update ID`` (and the matching
     ``Submitted By`` when both are present), then APPENDS the URL onto the existing
     cell value separated by a newline. First match wins; no-op when there is no match.
+    Both cells go out in ONE batch_update.
     """
     update_id = _s(update_id)
     raw_url = _s(raw_url)
@@ -255,20 +402,25 @@ def link_field_report_urls_to_dapp_remarks_(
             if row_sig and row_sig != sig_needle:
                 continue
         row_num = r + 1
+        updates = []
         if idx_raw >= 0 and raw_url:
             existing = _s(_cell(data[r], idx_raw))
-            sheets.update_cell(
-                HIT_LIST_ID,
-                _a1(DAPP_REMARKS_TAB, row_num, idx_raw + 1),
-                existing + "\n" + raw_url if existing else raw_url,
+            updates.append(
+                {
+                    "range": _a1(DAPP_REMARKS_TAB, row_num, idx_raw + 1),
+                    "values": [[existing + "\n" + raw_url if existing else raw_url]],
+                }
             )
         if idx_blob >= 0 and blob_url:
             existing = _s(_cell(data[r], idx_blob))
-            sheets.update_cell(
-                HIT_LIST_ID,
-                _a1(DAPP_REMARKS_TAB, row_num, idx_blob + 1),
-                existing + "\n" + blob_url if existing else blob_url,
+            updates.append(
+                {
+                    "range": _a1(DAPP_REMARKS_TAB, row_num, idx_blob + 1),
+                    "values": [[existing + "\n" + blob_url if existing else blob_url]],
+                }
             )
+        if updates:
+            sheets.batch_update(HIT_LIST_ID, updates)
         return
 
 
@@ -294,26 +446,6 @@ class _Columns:
         return idx
 
 
-def _log_dapp_submission_(*args, **kwargs) -> None:
-    """GAS ``logDappSubmission_`` (Code.js ~1010) -- NOT PORTED YET.
-
-    ``updateStoreStatus`` ends by appending a row to **DApp Remarks** through that
-    helper. Its row layout was not among the ranges read for this PR, and inventing a
-    column order for a ledger tab is the exact defect this port exists to avoid -- so
-    it is a logging no-op rather than a guess. Everything else in the scanner (the
-    Hit List status/column update, the A:N field-report append, the URL fan-out) is
-    ported exactly, and the dedupe gate does not depend on it.
-
-    The flow stays ``off`` until this is filled in: read Code.js ``logDappSubmission_``
-    + ``ensureDappRemarksSheet_`` and port it (follow-up filed on KAN-317).
-    """
-    logger.warning(
-        "retail_field_report: logDappSubmission_ not ported yet -- DApp Remarks "
-        "submission row skipped (%s)",
-        args[0] if args else "",
-    )
-
-
 def update_store_status(
     shop_name: str,
     new_status: str,
@@ -334,7 +466,7 @@ def update_store_status(
     contact_method: str = "",
     field_report_update_id: str = "",
     deferred_until: str = "",
-) -> None:
+) -> str:
     """``updateStoreStatus`` (Code.js:1059) -- update one Hit List row, exact-name match.
 
     Faithful to the GAS: every field is written only when provided, a column the sheet
@@ -342,6 +474,10 @@ def update_store_status(
     ``digitalSignature || submittedBy``, ``Status Updated Date`` is stamped, and the
     remarks are appended to ``Sales Process Notes`` as
     ``[<iso> | <submittedValue or "DApp">] <remarks>`` separated by a blank line.
+
+    The per-cell ``setValue`` calls are collected into ONE ``batch_update`` (header
+    creations excepted -- those stay immediate, as the GAS writes them immediately).
+    Returns the DApp Remarks submission id.
     """
     data = sheets.get_values(HIT_LIST_ID, f"{_q(HIT_LIST_TAB)}!A1:AZ") or []
     if len(data) < 2:
@@ -386,10 +522,14 @@ def update_store_status(
         if _s(_cell(data[i], shop_name_idx)) != _s(shop_name):
             continue
         row_num = i + 1
+        writes: list = []
 
-        sheets.update_cell(
-            HIT_LIST_ID, _a1(HIT_LIST_TAB, row_num, status_idx + 1), _text(new_status)
-        )
+        def write(col1: int, value) -> None:
+            writes.append(
+                {"range": _a1(HIT_LIST_TAB, row_num, col1), "values": [[_text(value)]]}
+            )
+
+        write(status_idx + 1, new_status)
 
         def put(value, idx, column_name):
             """``updateFieldIfProvided`` -- create the column when it is missing."""
@@ -399,11 +539,7 @@ def update_store_status(
             if target_idx == -1:
                 target_idx = cols.create(column_name)
                 logger.info("Created '%s' column and updated value", column_name)
-            sheets.update_cell(
-                HIT_LIST_ID,
-                _a1(HIT_LIST_TAB, row_num, target_idx + 1),
-                _text(value),
-            )
+            write(target_idx + 1, value)
             logger.info("Updated %s for %s to %s", column_name, shop_name, value)
 
         put(new_shop_type, shop_type_idx, "Shop Type")
@@ -422,18 +558,10 @@ def update_store_status(
 
         submitted_value = _s(digital_signature) or _s(submitted_by)
         if submitted_value:
-            sheets.update_cell(
-                HIT_LIST_ID,
-                _a1(HIT_LIST_TAB, row_num, status_updated_by_idx + 1),
-                _text(submitted_value),
-            )
+            write(status_updated_by_idx + 1, submitted_value)
 
         timestamp = _now_iso()
-        sheets.update_cell(
-            HIT_LIST_ID,
-            _a1(HIT_LIST_TAB, row_num, status_updated_date_idx + 1),
-            timestamp,
-        )
+        write(status_updated_date_idx + 1, timestamp)
 
         if remarks and sales_notes_idx != -1:
             existing_rows = (
@@ -444,11 +572,13 @@ def update_store_status(
             )
             existing = _s(_cell(existing_rows[0], 0))
             note_line = f"[{timestamp} | {submitted_value or 'DApp'}] {remarks}"
-            sheets.update_cell(
-                HIT_LIST_ID,
-                _a1(HIT_LIST_TAB, row_num, sales_notes_idx + 1),
+            write(
+                sales_notes_idx + 1,
                 existing + "\n\n" + note_line if existing else note_line,
             )
+
+        if writes:
+            sheets.batch_update(HIT_LIST_ID, writes)
 
         found = True
         logger.info(
@@ -462,8 +592,16 @@ def update_store_status(
     if not found:
         raise RuntimeError(f'update_store_status: shop "{shop_name}" not found')
 
-    _log_dapp_submission_(
-        shop_name, new_status, remarks, submitted_by, field_report_update_id
+    # Code.js:1217 -- null processed => 'Status Applied' with no timestamp.
+    return log_dapp_submission_(
+        shop_name,
+        new_status,
+        remarks,
+        digital_signature or submitted_by,
+        None,
+        _s(field_report_update_id),
+        "",
+        "",
     )
 
 
@@ -541,6 +679,7 @@ class Plan:
     new_status: str = ""
     attachment_id: str = ""
     row: list = field(default_factory=list)
+    report_row: int | None = None
     reason: str = ""
 
 
@@ -581,6 +720,18 @@ def handle(ctx: NativeContext) -> Plan:
             "the scanner skips it"
         )
 
+    # The GAS gate: seenUpdateIds[updateId] -> skip. A row that already carries a
+    # report is a result; a bare col-G row is OUR claim and must be filled in place.
+    claim_row = _find_row(update_id)
+    if claim_row is not None:
+        rows = _reports_rows()
+        existing = rows[claim_row - 2] if claim_row - 2 < len(rows) else []
+        if not _is_claim(existing):
+            raise NotApplicable(
+                f"retail_field_report: update id {update_id} already has a report row "
+                f"(row {claim_row}) on {REPORTS_TAB}"
+            )
+
     submitted_by = submission_id(ctx.text)
     remarks = _s(fields.get("remarks"))
     blob_url = _s(fields.get("attachment_github_url"))
@@ -588,33 +739,22 @@ def handle(ctx: NativeContext) -> Plan:
     params = _report_params(fields, update_id, submitted_by)
 
     if ctx.dry_run:
-        row = [_now_iso(), "<uuid>"] + [
-            params[key]
-            for key in (
-                "store_key",
-                "shop_name",
-                "email",
-                "hit_list_row",
-                "update_id",
-                "digital_signature",
-                "filename_original",
-                "mime_type",
-                "github_path",
-                "github_blob_url",
-                "github_raw_url",
-                "remarks",
-            )
-        ]
         return Plan(
             outcome="WOULD_PROCESS",
             update_id=update_id,
             shop_name=shop_name,
             new_status=new_status,
-            row=row,
-            reason="would update Hit List, append A:N, link DApp Remarks",
+            row=_report_row_values(params, "<uuid>"),
+            report_row=claim_row,
+            reason=(
+                f"would update Hit List, fill claim row {claim_row} with A:N, "
+                "log the DApp Remarks row and link URLs"
+                if claim_row
+                else "would update Hit List, append A:N, log DApp Remarks, link URLs"
+            ),
         )
 
-    # 1. Hit List Status + Sales Process Notes.
+    # 1. Hit List Status + Sales Process Notes + the DApp Remarks submission row.
     update_store_status(
         shop_name,
         new_status,
@@ -637,8 +777,11 @@ def handle(ctx: NativeContext) -> Plan:
         _s(fields.get("deferred_until")),
     )
 
-    # 2. Stores Visits Field Reports A:N -- also the dedupe record for future runs.
-    attachment_id = append_stores_visits_field_report_row_(params)
+    # 2. Stores Visits Field Reports A:N -- the report AND the dedupe record.
+    if claim_row is not None:
+        attachment_id = fill_stores_visits_field_report_row_(claim_row, params)
+    else:
+        attachment_id = append_stores_visits_field_report_row_(params)
 
     # 3. Copy the URLs onto the matching DApp Remarks row (no-op when no match).
     link_field_report_urls_to_dapp_remarks_(
@@ -651,6 +794,7 @@ def handle(ctx: NativeContext) -> Plan:
         shop_name=shop_name,
         new_status=new_status,
         attachment_id=attachment_id,
+        report_row=claim_row,
     )
 
 
