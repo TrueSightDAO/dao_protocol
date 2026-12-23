@@ -13,15 +13,15 @@ Product ID is supplied -> skip a name that already exists on Currencies -> appen
 a 22-column row A:V -> write 'Successfully Completed' into chat-log col J -> sort
 the Currencies tab A->Z.
 
-Cron coexistence -- the claim is the status cell
-================================================
-The intake row is written by dao_protocol's telegram_raw_log, so there is no row to
-append: the Apps Script's own gate is ``status !== '' && status !== 'Pending' &&
-status !== 'NEW' -> skip``, i.e. any other value makes the cron ignore the row.
-:func:`claim` therefore flips chat-log col J to 'EDGAR CLAIMED' BEFORE any Currencies
-write -- one cell that the gate provably skips. :func:`release` puts 'Pending' back,
-but only while the cell still reads our claim, so a row already resolved
-('Successfully Completed') is never re-exposed and the event cannot be double-posted.
+Cron coexistence -- the claim is the intake row's status
+========================================================
+The Apps Script's only gate is col J: ``status !== '' && status !== 'Pending' &&
+status !== 'NEW' -> skip``. A claim runs BEFORE the intake row exists, so it cannot
+flip that cell; instead the spec declares ``intake_status = 'EDGAR CLAIMED'`` and the
+submit route writes that value into col J as it appends the row (KAN-315, the col J
+twin of KAN-288's col R marker). :func:`claim` only decides whether to claim.
+:func:`release` puts 'Pending' back, but only while the cell still reads our claim, so
+a row already resolved ('Successfully Completed') is never re-exposed.
 
 Sheets touched
 ==============
@@ -33,11 +33,14 @@ Deliberate differences from Apps Script
 * The Apps Script re-derives the reporter from the signature text; Edgar has ALREADY
   verified the signer against an ACTIVE key (KAN-311), so :func:`handle` trusts
   ``ctx.submitter`` and falls back to the signature lookup only when it is absent.
+* Every case Apps Script skips (no Currency, no signature, inactive signer, name
+  already on Currencies) raises ``NotApplicable``: the runner releases the claim and
+  the row is left 'Pending' exactly as the cron leaves it.
 * An insert failure RAISES so the runner releases the claim, instead of logging and
   skipping the row the way ``insertCurrencyDefinitionRecord`` returns false.
-* The A->Z sort is best-effort in both (the Apps Script wraps it in try/catch); here
-  it runs only when the sheets layer exposes a sort primitive, and its absence is
-  logged rather than faked with a read-modify-write that could re-interpret cells.
+* A text value Sheets would read as a formula is written as text.
+* The A->Z sort reuses ``asset_receipt.sort_currencies`` (grid ``sortRange``, so the
+  col B price formulas move with their rows) and is best-effort, as in Apps Script.
 """
 
 from __future__ import annotations
@@ -47,7 +50,8 @@ import re
 from dataclasses import dataclass, field
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, register
+from . import asset_receipt
+from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
 
 logger = logging.getLogger("dao_protocol.native.currency_definition")
 
@@ -90,6 +94,13 @@ def _cell(row: list, idx: int) -> object:
 
 def _s(value: object) -> str:
     return str(value if value is not None else "").strip()
+
+
+def _text(value: object) -> object:
+    """A string Sheets would read as a formula is written as text."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
 
 
 def _js_float(raw: object) -> float:
@@ -263,17 +274,14 @@ def currency_row(details: Details) -> list:
 
 def insert_currency_definition_record(details: Details) -> None:
     """Append the row. A failure RAISES so the runner releases the claim."""
-    sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A:V", currency_row(details))
+    row = [_text(value) for value in currency_row(details)]
+    sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A:V", row)
 
 
 def sort_currencies_az() -> bool:
-    """``sortCurrenciesAZ`` -- best-effort in both; never raises, never fakes a sort."""
-    fn = getattr(sheets, "sort_range", None)
-    if fn is None:
-        logger.info("currency_definition: no sheets.sort_range helper -- Currencies sort skipped")
-        return False
+    """``sortCurrenciesAZ`` (:311) -- best-effort; never raises."""
     try:
-        fn(MAIN_LEDGER_ID, CURRENCIES_TAB, 1)
+        asset_receipt.sort_currencies()
         return True
     except Exception:
         logger.warning("currency_definition: Currencies sort failed (best-effort)", exc_info=True)
@@ -307,15 +315,13 @@ def _set_chat_status(row: int, status: str) -> None:
 
 
 def claim(meta: IntakeMeta) -> None:
-    """Flip chat-log col J to a value the Apps Script's status gate provably skips."""
-    row = _chat_log_row_for(meta.update_id)
-    if row is None:
-        raise RuntimeError(f"currency_definition: no chat row for {meta.update_id}")
-    status = _chat_status(row)
-    if status not in OPEN_STATUSES:
-        logger.info("currency_definition: chat row %s already %r -- nothing to claim", row, status)
-        return
-    _set_chat_status(row, STATUS_CLAIMED)
+    """Decide the claim; the route then writes ``intake_status`` into col J.
+
+    Nothing is written here -- the intake row does not exist yet. A message without a
+    Currency is left to Apps Script (which skips it too).
+    """
+    if not parse(meta.text).currency:
+        raise NotApplicable("no Currency field; Apps Script skips it too")
 
 
 def release(meta: IntakeMeta) -> None:
@@ -357,19 +363,16 @@ def handle(ctx: NativeContext) -> Plan:
     details = parse(ctx.text)
     plan = Plan(currency=details.currency or "")
     if not details.currency:
-        plan.reason = "could not parse the Currency field"
-        return plan
+        raise NotApplicable("could not parse the Currency field")
     if not details.digital_signature:
-        plan.reason = "no My Digital Signature in the message"
-        return plan
+        raise NotApplicable("no My Digital Signature in the message")
     # KAN-311: the message text is attacker controlled; the signature-VERIFIED signer
     # is the authority. The signature lookup is only the fallback for a bare context.
     reporter = _s(getattr(ctx.submitter, "name", "")) or find_contributor_by_signature(
         details.digital_signature
     )
     if not reporter:
-        plan.reason = "signature is not an ACTIVE contributor"
-        return plan
+        raise NotApplicable("signature is not an ACTIVE contributor")
     plan.reporter = reporter
     if details.sku_product_id and details.serializable != "FALSE":
         inferred = resolve_serializable_from_sku_stock(details.sku_product_id)
@@ -377,21 +380,22 @@ def handle(ctx: NativeContext) -> Plan:
             details.serializable = "TRUE" if inferred else "FALSE"
     plan.serializable = details.serializable or "TRUE"
     if currency_definition_record_exists(details.currency):
-        plan.outcome = "DUPLICATE"
-        plan.reason = f'Currency "{details.currency}" already exists'
-        return plan
+        raise NotApplicable(f'Currency "{details.currency}" already exists')
     plan.values = currency_row(details)
     if ctx.dry_run:
         plan.outcome = "WOULD_INSERT"
         return plan
-    insert_currency_definition_record(details)
-    plan.outcome = "PROCESSED"
-    chat_row = _chat_log_row_for(ctx.intake.update_id) if ctx.intake else None
-    plan.chat_row = chat_row
+    if ctx.intake is None:
+        raise RuntimeError("currency_definition: no intake meta -- nothing claimed to complete")
+    chat_row = _chat_log_row_for(ctx.intake.update_id)
     if chat_row is None:
-        logger.warning("currency_definition: no chat row for the terminal status writeback")
-    else:
-        _set_chat_status(chat_row, STATUS_DONE)
+        raise RuntimeError(f"currency_definition: intake row {ctx.intake.update_id} not found")
+    if _chat_status(chat_row) != STATUS_CLAIMED:
+        raise RuntimeError(f"currency_definition: chat row {chat_row} is not claimed")
+    insert_currency_definition_record(details)
+    _set_chat_status(chat_row, STATUS_DONE)
+    plan.outcome = "PROCESSED"
+    plan.chat_row = chat_row
     sort_currencies_az()
     return plan
 
@@ -407,5 +411,6 @@ SPEC = register(
         release=release,
         open_claims=open_claims,
         replaces_actions=(GAS_ACTION,),
+        intake_status=STATUS_CLAIMED,
     )
 )

@@ -88,6 +88,7 @@ def add_record(
     update_id: str | None = None,
     message_id: str | None = None,
     api_response: str | None = None,
+    status: str | None = None,
 ) -> str:
     """Append a row; returns the generated message_id (col D) so callers can
     reference it (e.g. ledger emit). Raises :class:`AppendFailure` on an
@@ -103,7 +104,7 @@ def add_record(
         contribution_made,  # G
         "Unknown",  # H
         "",  # I
-        "Pending",  # J
+        status or "Pending",  # J (KAN-315: a native flow's claim status)
         "",  # K
         datetime.now(timezone.utc).strftime("%Y%m%d"),  # L
         "",

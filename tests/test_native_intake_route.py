@@ -214,3 +214,37 @@ def test_a_declined_claim_is_skipped_without_a_report(monkeypatch):
     meta = native_base.IntakeMeta(text="[X]", update_id="u", message_id="m")
     assert native_intake.claim(meta) == ()
     assert reported == []
+
+
+def test_a_claimed_flow_intake_status_is_written_into_col_j(monkeypatch):
+    """KAN-315: the cron's col J status gate is closed WITH the intake row."""
+    order: list = []
+    _arm(monkeypatch, order, claimed=("currency_definition",))
+    got: dict = {}
+    monkeypatch.setattr(
+        telegram_raw_log, "add_record", lambda text, **k: got.update(k) or k["message_id"]
+    )
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+    r = client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert r.status_code == 200
+    assert got["status"] == "EDGAR CLAIMED"
+
+
+def test_no_status_kwarg_when_the_claimed_flow_declares_none(monkeypatch):
+    order: list = []
+    _arm(monkeypatch, order)
+    got: dict = {}
+    monkeypatch.setattr(
+        telegram_raw_log, "add_record", lambda text, **k: got.update(k) or k["message_id"]
+    )
+    monkeypatch.setattr(dispatch, "dispatch_event", lambda text, **k: None)
+    client.post("/dao/submit_contribution", data={"text": SIGNED})
+    assert "status" not in got
+
+
+def test_add_record_writes_status_into_col_j(monkeypatch):
+    rows: list = []
+    monkeypatch.setattr(base, "append_row", lambda sid, rng, row, **k: rows.append(row) or {})
+    telegram_raw_log.add_record("[X]", update_id="u", message_id="m", status="EDGAR CLAIMED")
+    telegram_raw_log.add_record("[X]", update_id="u2", message_id="m2")
+    assert rows[0][9] == "EDGAR CLAIMED" and rows[1][9] == "Pending"
