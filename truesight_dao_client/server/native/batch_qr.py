@@ -5,34 +5,6 @@ Python port of ``processQRCodeGenerationTelegramLogs`` in tokenomics
 ``google_app_scripts/1N6o00N9VtRK_L3e0NQXEsmC6QME1KObZdmdbJgo0Tbgj_7P-ElNL5THn/
 process_qr_code_generation_telegram_logs.js``.
 
-Per Telegram Chat Logs row tagged [BATCH QR CODE REQUEST] the Apps Script:
-
-Cron coexistence -- the claim lives on QR Code Generation, not col J
-====================================================================
-``processQRCodeGenerationTelegramLogs`` never reads Telegram Chat Logs col J: its only
-gates are the col-A watermark and "message id already present on QR Code Generation col
-D". A claim therefore has to occupy that dedupe key, so :func:`claim` appends the QR
-Code Generation row carrying Status ``EDGAR CLAIMED`` BEFORE the intake row exists (the
-contributor_add pattern, KAN-314). :func:`handle` fills A:O of that same row in ONE
-batch_update and never appends a second row; any other pre-existing col D row is
-``NotApplicable``. :func:`release` blanks A:O while the row still says CLAIMED, handing
-the event back to Apps Script unchanged.
-
-Cron coexistence -- the claim lives on QR Code Generation, not col J
-====================================================================
-``processQRCodeGenerationTelegramLogs`` never reads Telegram Chat Logs col J: its only
-gates are the col-A watermark and "message id already present on QR Code Generation col
-D". A claim therefore has to occupy that dedupe key, so :func:`claim` appends the QR
-Code Generation row carrying Status ``EDGAR CLAIMED`` BEFORE the intake row exists (the
-contributor_add pattern, KAN-314). :func:`handle` fills A:O of that same row in ONE
-batch_update and never appends a second row; any other pre-existing col D row is
-``NotApplicable``. :func:`release` blanks A:O while the row still says CLAIMED, handing
-the event back to Apps Script unchanged.
-
-The native audit row doubles as the GAS suppression guard: Apps Script skips any
-message id already on QR Code Generation col D, so once Edgar has written the row
-the cron will not re-process it.
-
 Cron coexistence -- the claim lives on QR Code Generation, not col J
 ====================================================================
 ``processQRCodeGenerationTelegramLogs`` never reads Telegram Chat Logs col J: its only
@@ -941,11 +913,6 @@ def _qr_gen_rows() -> list:
     return sheets.get_values(OPS_SHEET_ID, f"{_q(QR_GEN_TAB)}!A2:O") or []
 
 
-def _qr_gen_status(row: int) -> str:
-    rows = sheets.get_values(OPS_SHEET_ID, f"{_q(QR_GEN_TAB)}!L{row}") or []
-    return _s(rows[0][0]) if rows and rows[0] else ""
-
-
 def claimed_qr_gen_row(message_id: str) -> int | None:
     """Sheet row of OUR still-open claim for ``message_id`` (the last one, if ever two)."""
     want = _s(message_id)
@@ -954,7 +921,10 @@ def claimed_qr_gen_row(message_id: str) -> int | None:
     rows = _qr_gen_rows()
     for i in range(len(rows) - 1, -1, -1):
         row = rows[i]
-        if _s(_cell(row, QR_GEN_MESSAGE_ID)) == want and _s(_cell(row, QR_GEN_STATUS)) == STATUS_CLAIMED:
+        if (
+            _s(_cell(row, QR_GEN_MESSAGE_ID)) == want
+            and _s(_cell(row, QR_GEN_STATUS)) == STATUS_CLAIMED
+        ):
             return i + 2
     return None
 
@@ -1012,7 +982,6 @@ def open_claims() -> list:
         for r in _qr_gen_rows()
         if _s(_cell(r, QR_GEN_STATUS)) == STATUS_CLAIMED and _s(_cell(r, QR_GEN_UPDATE_ID))
     ]
-
 
 
 # --------------------------------------------------------------------------- handler
@@ -1084,6 +1053,13 @@ def handle(ctx: NativeContext) -> Plan:
         processing_notes="" if verified else sig_failure_notes(sig_raw),
         manager_name=manager,
     )
+    if ctx.dry_run:
+        # Shadow mode: report what would be written, touch nothing.
+        plan.values = values
+        plan.outcome = "WOULD_PROCESS" if verified else STATUS_SIG_FAILED
+        plan.reason = "dry run -- no QR Code Generation row, mint, webhook or email"
+        return plan
+
     if claimed is not None:
         # OUR claim row: fill A:O in one write, never a second append (KAN-314 pattern).
         fill_qr_generation_row(claimed, values)
