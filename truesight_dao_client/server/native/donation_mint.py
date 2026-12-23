@@ -41,6 +41,11 @@ already carries a terminal status is never handed back.
 
 Deliberate differences from Apps Script
 =======================================
+* **Authority (KAN-311)** -- the signer is the identity Edgar VERIFIED
+  (``ctx.submitter``, from the signature it checked), not the ``My Digital Signature:``
+  line. ``_SIG.search`` takes the FIRST header anywhere in the submission, so a member
+  could sign with their own key and float a governor's public key on a body line. The
+  text parse is kept only for a dry run, where nothing is written.
 * No ``ensureDonationPledgeSheet_`` header repair (:162): Edgar appends to the existing
   ``Donation Pledge`` tab and a missing/unwritable tab is a hard error, never a silent
   header rewrite.
@@ -68,6 +73,7 @@ from .base import (
     IntakeMeta,
     NativeContext,
     NotApplicable,
+    Submitter,
     managed_ledger_key,
     register,
 )
@@ -325,20 +331,54 @@ def read_allow_sentinels() -> bool:
     return ALLOW_SENTINELS_DEFAULT
 
 
-def resolve_signer(public_signature: str) -> dict:
-    """``resolveDonationMintSigner_`` (:327) -- authorized = governor OR sentinel."""
-    key = re.sub(r"\s+", "", _s(public_signature))
-    unsigned = {
+def _unsigned() -> dict:
+    """The no-authority verdict shape (``resolveDonationMintSigner_``'s unsigned return)."""
+    return {
         "is_authorized": False,
         "is_governor": False,
         "is_sentinel": False,
         "signer_name": "",
     }
+
+
+def signer_from_submitter(submitter: Submitter | None) -> dict:
+    """The signer as Edgar VERIFIED it (KAN-311) -- never from the message text.
+
+    ``Submitter.name`` is the ACTIVE ``Contributors Digital Signatures`` row the submit
+    route checked the signature against, and ``is_governor`` is the Governors-tab lookup
+    on that name, so authority is the same ``governor OR sentinel`` rule as :327 without
+    trusting a single byte of the message body.
+
+    The Apps Script path reads the signer out of the text with
+    ``/My Digital Signature:\\s*([^\\n]+)/`` -- a ``search``, so it takes the FIRST header
+    ANYWHERE in the submission. A member can therefore sign with their own key and float
+    a governor's public key on a body line above the separator and pass as that governor.
+    Edgar authorizes on the signature it verified instead: ``__init__`` (``crypto.verify``)
+    reads the header AFTER the ``--------`` separator only.
+    """
+    if submitter is None:
+        return _unsigned()
+    name = _s(submitter.name)
+    if not name:
+        return _unsigned()
+    is_governor = bool(submitter.is_governor)
+    is_sentinel = bool(read_sentinels().get(name.lower()))
+    return {
+        "is_authorized": is_governor or is_sentinel,
+        "is_governor": is_governor,
+        "is_sentinel": is_sentinel,
+        "signer_name": name,
+    }
+
+
+def resolve_signer(public_signature: str) -> dict:
+    """``resolveDonationMintSigner_`` (:327) -- authorized = governor OR sentinel."""
+    key = re.sub(r"\s+", "", _s(public_signature))
     if not key:
-        return unsigned
+        return _unsigned()
     signer_name = read_active_signatures().get(key, "")
     if not signer_name:
-        return unsigned
+        return _unsigned()
     lowered = signer_name.lower()
     is_governor = bool(read_governors().get(lowered))
     is_sentinel = bool(read_sentinels().get(lowered))
@@ -376,8 +416,16 @@ class Verdict:
     authority: str = ""
 
 
-def validate(event: DonationMint) -> Verdict:
-    """``validateDonationMintEvent_`` (:373) -- the gates, in Apps Script's order."""
+def validate(event: DonationMint, signer: dict | None = None) -> Verdict:
+    """``validateDonationMintEvent_`` (:373) -- the gates, in Apps Script's order.
+
+    ``signer`` is the VERIFIED submitter (:func:`signer_from_submitter`). Only when it is
+    omitted -- a text-only dry run, which writes nothing -- does the ``My Digital
+    Signature:`` line get resolved the Apps Script way. That parse is spoofable, so the
+    write path never uses it.
+    """
+    if signer is None:
+        signer = resolve_signer(event.submitted_by)
     if not event.qr_code:
         return Verdict(
             False,
@@ -403,7 +451,6 @@ def validate(event: DonationMint) -> Verdict:
             REJECTED_INVALID_PROOF_URL,
             "Visual proof URL must point to github.com/TrueSightDAO/...: " + event.visual_proof_url,
         )
-    signer = resolve_signer(event.submitted_by)
     if not signer["is_authorized"]:
         who = signer["signer_name"] or "<unresolved>"
         return Verdict(
@@ -719,7 +766,16 @@ def handle(ctx: NativeContext) -> dict:
     """One ``[DONATION MINT EVENT]`` end to end (:711-898), for a single submission."""
     text = ctx.text or ""
     event = build_event(parse_fields(text), text)
-    verdict = validate(event)
+    # KAN-311: authority is the signature Edgar actually verified. A ``My Digital
+    # Signature:`` line inside the body must never be able to nominate the signer, so the
+    # text parse survives only for a dry run (nothing written) or a verified submitter.
+    if ctx.submitter is not None:
+        signer = signer_from_submitter(ctx.submitter)
+    elif ctx.dry_run:
+        signer = resolve_signer(event.submitted_by)
+    else:
+        signer = _unsigned()
+    verdict = validate(event, signer=signer)
 
     if ctx.dry_run:
         return {
@@ -811,6 +867,6 @@ FLOW_SPEC = register(
         claim=claim,
         release=release,
         open_claims=open_claims,
-        replaces_actions=("DONATION_MINT_PROCESSING",),
+        replaces_actions=(GAS_ACTION,),
     )
 )

@@ -24,6 +24,11 @@ SENTINEL_PK = "PUBKEYSENTINEL"
 OUTSIDER_PK = "PUBKEYOUTSIDER"
 QR_CODE = "PLEDGE_20261223_abcd1234"
 
+# KAN-311: the signer as Edgar VERIFIED it -- never read out of the message text.
+GOVERNOR = dm.Submitter(name="Gary Teh", email="gary@truesight.me", is_governor=True)
+SENTINEL = dm.Submitter(name="Sentinel Sam", email="sentinel@truesight.me")
+MALLORY = dm.Submitter(name="Outsider Olga", email="olga@example.com")
+
 CURRENCY_ROW = [
     CURRENCY,
     25,
@@ -165,7 +170,14 @@ def donation_text(
     return "\n".join(lines)
 
 
-def ctx(text, update_id="9001", message_id="77", dry_run=False, intake=True):
+def ctx(
+    text,
+    update_id="9001",
+    message_id="77",
+    dry_run=False,
+    intake=True,
+    submitter=GOVERNOR,
+):
     meta = dm.IntakeMeta(text=text, update_id=update_id, message_id=message_id) if intake else None
     return dm.NativeContext(
         text=text,
@@ -173,6 +185,7 @@ def ctx(text, update_id="9001", message_id="77", dry_run=False, intake=True):
         mode="shadow" if dry_run else "on",
         dry_run=dry_run,
         intake=meta,
+        submitter=submitter,
     )
 
 
@@ -873,7 +886,7 @@ def test_handle_records_a_ledger_failure_but_still_mints(fake, monkeypatch):
 
 
 def test_handle_reports_sentinel_authority(fake):
-    result = dm.handle(ctx(donation_text(signature=SENTINEL_PK)))
+    result = dm.handle(ctx(donation_text(signature=SENTINEL_PK), submitter=SENTINEL))
     assert result["authority"] == "sentinel"
     assert fake.appended_in("DONATION PLEDGE")[0][10] == "Sentinel Sam"
 
@@ -891,5 +904,69 @@ def test_flow_is_registered_for_the_donation_mint_tag():
     assert spec.claim is dm.claim
     assert spec.release is dm.release
     assert spec.open_claims is dm.open_claims
-    assert spec.replaces_actions == ("DONATION_MINT_PROCESSING",)
+    assert spec.replaces_actions == ("processDonationMintsFromTelegramChatLogs",)
     assert spec in flows_for_tags(donation_text())
+
+
+# ------------------------------------------------------------------ KAN-311: verified signer
+
+
+def test_signer_from_submitter_governor(fake):
+    signer = dm.signer_from_submitter(GOVERNOR)
+    assert signer == {
+        "is_authorized": True,
+        "is_governor": True,
+        "is_sentinel": False,
+        "signer_name": "Gary Teh",
+    }
+
+
+def test_signer_from_submitter_sentinel(fake):
+    signer = dm.signer_from_submitter(SENTINEL)
+    assert signer == {
+        "is_authorized": True,
+        "is_governor": False,
+        "is_sentinel": True,
+        "signer_name": "Sentinel Sam",
+    }
+
+
+def test_signer_from_submitter_unauthorized_member(fake):
+    assert dm.signer_from_submitter(MALLORY) == {
+        "is_authorized": False,
+        "is_governor": False,
+        "is_sentinel": False,
+        "signer_name": "Outsider Olga",
+    }
+
+
+def test_signer_from_submitter_without_a_submitter_is_unsigned(fake):
+    assert dm.signer_from_submitter(None)["is_authorized"] is False
+
+
+def test_signer_from_submitter_without_a_name_is_unsigned(fake):
+    assert dm.signer_from_submitter(dm.Submitter(name="  ", email=""))["is_authorized"] is False
+
+
+def test_handle_authorizes_on_the_verified_submitter_not_the_text(fake):
+    """A governor's public key floated on a BODY line must not nominate the signer."""
+    spoof = donation_text(signature=GARY_PK).replace(
+        "- Currency: ",
+        "- My Digital Signature: " + GARY_PK + "\n- Currency: ",
+    )
+    # The body line really is the first header in the text -- that is the hole.
+    assert dm.build_event(dm.parse_fields(spoof), spoof).submitted_by == GARY_PK
+    result = dm.handle(ctx(spoof, submitter=MALLORY))
+    assert result["status"] == dm.REJECTED_NOT_AUTHORIZED
+
+
+def test_handle_rejects_without_a_verified_submitter(fake):
+    result = dm.handle(ctx(donation_text(), submitter=None))
+    assert result["status"] == dm.REJECTED_NOT_AUTHORIZED
+    assert fake.appended_in("DONATION PLEDGE")[-1][3] == dm.REJECTED_NOT_AUTHORIZED
+
+
+def test_handle_dry_run_falls_back_to_the_text_signature(fake):
+    result = dm.handle(ctx(donation_text(), dry_run=True, intake=False, submitter=None))
+    assert result["status"] == dm.STATUS_MINTED
+    assert result["authority"] == "governor"
