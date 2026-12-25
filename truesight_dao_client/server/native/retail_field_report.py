@@ -129,6 +129,11 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _now_sheet_date() -> str:
+    """A ``new Date()`` cell: USER_ENTERED parses this into a date serial (sheet tz UTC)."""
+    return datetime.now(timezone.utc).strftime("%m/%d/%Y %H:%M:%S")
+
+
 def _cell(row, index: int):
     try:
         return row[index]
@@ -174,9 +179,7 @@ def derive_github_path(blob_url: str) -> str:
     """``deriveGithubPathFromBlobUrl_`` -- repo-relative attachment path."""
     if not blob_url:
         return ""
-    return re.sub(
-        r"^https://github\.com/[^/]+/[^/]+/(?:blob|tree)/[^/]+/", "", str(blob_url)
-    )
+    return re.sub(r"^https://github\.com/[^/]+/[^/]+/(?:blob|tree)/[^/]+/", "", str(blob_url))
 
 
 def submission_id(text: str) -> str:
@@ -201,12 +204,12 @@ def _reports_rows() -> list:
     return sheets.get_values(HIT_LIST_ID, f"{_q(REPORTS_TAB)}!A:N") or []
 
 
-def _find_row(update_id: str) -> int | None:
-    """1-based row of the row already carrying this ``update_id`` in col G."""
+def _find(update_id: str) -> tuple:
+    """``(1-based row, row values)`` of the row carrying this ``update_id`` in col G."""
     for i, row in enumerate(_reports_rows()[1:]):
         if _s(_cell(row, DEDUP_COL)) == update_id:
-            return i + 2
-    return None
+            return i + 2, row
+    return None, None
 
 
 def _is_claim(row: list) -> bool:
@@ -280,25 +283,17 @@ def _ensure_dapp_remarks_sheet() -> list:
     if not exists:
         sheets.sheets_service().spreadsheets().batchUpdate(
             spreadsheetId=HIT_LIST_ID,
-            body={
-                "requests": [
-                    {"addSheet": {"properties": {"title": DAPP_REMARKS_TAB}}}
-                ]
-            },
+            body={"requests": [{"addSheet": {"properties": {"title": DAPP_REMARKS_TAB}}}]},
         ).execute()
         headers = list(DAPP_BASE_HEADERS) + list(DAPP_LINK_HEADERS)
-        sheets.append_row_raw(
-            HIT_LIST_ID, f"{_q(DAPP_REMARKS_TAB)}!A1", headers
-        )
+        sheets.append_row_raw(HIT_LIST_ID, f"{_q(DAPP_REMARKS_TAB)}!A1", headers)
         return headers
 
     headers = [_s(h) for h in (rows[0] if rows else [])]
     next_col = max((len(r) for r in rows), default=0) + 1
     for link_header in DAPP_LINK_HEADERS:
         if link_header not in headers:
-            sheets.update_cell(
-                HIT_LIST_ID, _a1(DAPP_REMARKS_TAB, 1, next_col), link_header
-            )
+            sheets.update_cell(HIT_LIST_ID, _a1(DAPP_REMARKS_TAB, 1, next_col), link_header)
             headers.append(link_header)
             next_col += 1
     return headers
@@ -321,12 +316,12 @@ def log_dapp_submission_(
     with no timestamp, which is how ``updateStoreStatus`` calls it (:1217) -- that
     ``Update ID`` is what ``linkFieldReportUrlsToDappRemarks_`` later matches on.
     """
+    # ensureDappRemarksSheet_ always leaves the three link headers in row 1, so the GAS
+    # "no header row" throw cannot fire here.
     headers = _ensure_dapp_remarks_sheet()
-    if not headers:
-        raise RuntimeError("DApp Remarks sheet has no header row")
 
     submission_id = str(uuid.uuid4())
-    submitted_at = _now_iso()
+    submitted_at = _now_sheet_date()
     processed_at = ""
     if processed is True:
         processed_flag = "Yes"
@@ -349,9 +344,7 @@ def log_dapp_submission_(
         "Attachment Raw URL": _s(attach_raw),
         "Attachment GitHub URL": _s(attach_blob),
     }
-    row = [
-        _text(col_map[header]) if header in col_map else "" for header in headers
-    ]
+    row = [_text(col_map[header]) if header in col_map else "" for header in headers]
     sheets.append_row_raw(
         HIT_LIST_ID,
         f"{_q(DAPP_REMARKS_TAB)}!A:{_col_letter(len(headers))}",
@@ -384,11 +377,7 @@ def link_field_report_urls_to_dapp_remarks_(
         return
     idx_update = headers.index("Update ID")
     idx_raw = headers.index("Attachment Raw URL") if "Attachment Raw URL" in headers else -1
-    idx_blob = (
-        headers.index("Attachment GitHub URL")
-        if "Attachment GitHub URL" in headers
-        else -1
-    )
+    idx_blob = headers.index("Attachment GitHub URL") if "Attachment GitHub URL" in headers else -1
     idx_sig = headers.index("Submitted By") if "Submitted By" in headers else -1
     if idx_raw < 0 and idx_blob < 0:
         return
@@ -479,7 +468,9 @@ def update_store_status(
     creations excepted -- those stay immediate, as the GAS writes them immediately).
     Returns the DApp Remarks submission id.
     """
-    data = sheets.get_values(HIT_LIST_ID, f"{_q(HIT_LIST_TAB)}!A1:AZ") or []
+    # The whole tab: the Hit List is already 50 columns wide, so a fixed A1:AZ would soon
+    # hide headers and make _Columns.create() overwrite a live column.
+    data = sheets.get_values(HIT_LIST_ID, _q(HIT_LIST_TAB)) or []
     if len(data) < 2:
         raise RuntimeError("update_store_status: no data found in Hit List")
 
@@ -515,7 +506,7 @@ def update_store_status(
         raise RuntimeError("update_store_status: required columns not found")
 
     def provided(value) -> bool:
-        return bool(value) and value not in (None, "")
+        return bool(value)
 
     found = False
     for i in range(1, len(data)):
@@ -525,9 +516,7 @@ def update_store_status(
         writes: list = []
 
         def write(col1: int, value) -> None:
-            writes.append(
-                {"range": _a1(HIT_LIST_TAB, row_num, col1), "values": [[_text(value)]]}
-            )
+            writes.append({"range": _a1(HIT_LIST_TAB, row_num, col1), "values": [[_text(value)]]})
 
         write(status_idx + 1, new_status)
 
@@ -564,21 +553,15 @@ def update_store_status(
         write(status_updated_date_idx + 1, timestamp)
 
         if remarks and sales_notes_idx != -1:
-            existing_rows = (
-                sheets.get_values(
-                    HIT_LIST_ID, _a1(HIT_LIST_TAB, row_num, sales_notes_idx + 1)
-                )
-                or [[""]]
-            )
-            existing = _s(_cell(existing_rows[0], 0))
+            # Same read, same lock as noteRange.getValue(): the row was read above.
+            existing = _s(_cell(data[i], sales_notes_idx))
             note_line = f"[{timestamp} | {submitted_value or 'DApp'}] {remarks}"
             write(
                 sales_notes_idx + 1,
                 existing + "\n\n" + note_line if existing else note_line,
             )
 
-        if writes:
-            sheets.batch_update(HIT_LIST_ID, writes)
+        sheets.batch_update(HIT_LIST_ID, writes)  # never empty: Status is always written
 
         found = True
         logger.info(
@@ -621,7 +604,7 @@ def claim(meta: IntakeMeta) -> None:
             "retail_field_report: the event body carries no Update ID -- the Apps "
             "Script scanner skips these, so there is nothing to claim"
         )
-    if _find_row(update_id) is not None:
+    if _find(update_id)[0] is not None:
         raise NotApplicable(
             f"retail_field_report: update id {update_id} is already on {REPORTS_TAB}"
         )
@@ -635,12 +618,10 @@ def release(meta: IntakeMeta) -> None:
     update_id = _body_update_id(meta.text)
     if not update_id:
         return
-    number = _find_row(update_id)
+    number, row = _find(update_id)
     if number is None:
         logger.info("retail_field_report: no claim to release for %s", update_id)
         return
-    rows = _reports_rows()
-    row = rows[number - 2] if number - 2 < len(rows) else []
     if not _is_claim(row):
         logger.info(
             "retail_field_report: row %s for %s already carries a report; not releasing",
@@ -716,16 +697,13 @@ def handle(ctx: NativeContext) -> Plan:
     new_status = _s(fields.get("new_status"))
     if not shop_name or not new_status:
         raise NotApplicable(
-            f"retail_field_report: {update_id} has no shop_name or new_status; "
-            "the scanner skips it"
+            f"retail_field_report: {update_id} has no shop_name or new_status; the scanner skips it"
         )
 
     # The GAS gate: seenUpdateIds[updateId] -> skip. A row that already carries a
     # report is a result; a bare col-G row is OUR claim and must be filled in place.
-    claim_row = _find_row(update_id)
+    claim_row, existing = _find(update_id)
     if claim_row is not None:
-        rows = _reports_rows()
-        existing = rows[claim_row - 2] if claim_row - 2 < len(rows) else []
         if not _is_claim(existing):
             raise NotApplicable(
                 f"retail_field_report: update id {update_id} already has a report row "
