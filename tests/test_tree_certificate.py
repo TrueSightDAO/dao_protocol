@@ -136,7 +136,9 @@ PROXIMITY_SHA = "1d10a8fbc2d9fae68a4390e8410a90649d02413a1be9047c63c55713b3e7095
 
 def _body_sha(path: Path, header_lines: range) -> str:
     lines = path.read_bytes().splitlines(keepends=True)
-    return hashlib.sha256(b"".join(l for i, l in enumerate(lines) if i not in header_lines)).hexdigest()
+    return hashlib.sha256(
+        b"".join(ln for i, ln in enumerate(lines) if i not in header_lines)
+    ).hexdigest()
 
 
 def test_vendored_renderer_is_byte_identical_to_the_canonical_copy():
@@ -169,9 +171,12 @@ def test_publishes_the_institutional_certificate_and_dispatches_the_sync(world):
     s, gh, rendered = world
     out = tc.issue_for_qr(QR)
     assert out == {
-        "status": "published", "qr_code": QR, "path": f"certs/{QR}__cert.pdf", "synced": True
+        "status": "published",
+        "qr_code": QR,
+        "path": f"certs/{QR}__cert.pdf",
+        "synced": True,
     }
-    (url, body), = gh.puts
+    ((url, body),) = gh.puts
     assert url.endswith(f"/repos/TrueSightDAO/lineage-assets/contents/certs/{QR}__cert.pdf")
     assert base64.b64decode(body["content"]) == PDF and body["branch"] == "main"
     assert "sha" not in body  # create only, never an overwrite
@@ -179,7 +184,7 @@ def test_publishes_the_institutional_certificate_and_dispatches_the_sync(world):
         "https://api.github.com/repos/TrueSightDAO/lineage-assets/actions/workflows/"
         "sync-lineage-assets.yml/dispatches"
     ]
-    cfg, = rendered
+    (cfg,) = rendered
     assert cfg["awardee"] == "Alina Aeby"  # read from col AD, never passed in
     assert list(cfg["variants"]) == ["institutional"]
     assert cfg["ledger_ref"] == TREE
@@ -248,7 +253,11 @@ def test_skips_without_exactly_one_linked_tree(world, rows, why):
 def test_an_existing_certificate_is_never_overwritten(world):
     s, gh, rendered = world
     gh.exists = True
-    assert tc.issue_for_qr(QR) == {"status": "exists", "qr_code": QR, "path": f"certs/{QR}__cert.pdf"}
+    assert tc.issue_for_qr(QR) == {
+        "status": "exists",
+        "qr_code": QR,
+        "path": f"certs/{QR}__cert.pdf",
+    }
     assert rendered == [] and gh.puts == []
 
 
@@ -319,9 +328,7 @@ def test_missing_pat_is_a_failure(monkeypatch, world):
 # --- render() drives the vendored renderer as a child process ------------------------
 
 
-def test_render_runs_the_vendored_renderer_and_returns_the_institutional_pdf(
-    monkeypatch, tmp_path
-):
+def test_render_runs_the_vendored_renderer_and_returns_the_institutional_pdf(monkeypatch, tmp_path):
     calls = []
 
     def fake_run(cmd, **kw):
@@ -338,7 +345,7 @@ def test_render_runs_the_vendored_renderer_and_returns_the_institutional_pdf(
     monkeypatch.setattr(tc, "fetch_mark", lambda dest: dest)
     monkeypatch.setattr(tc.subprocess, "run", fake_run)
     assert tc.render({"with_photo": False, "qr_id": QR}, tmp_path) == PDF
-    cmd, = calls
+    (cmd,) = calls
     assert cmd[1] == str(tc.RENDERER) and "--no-photo" in cmd and "--mark" in cmd
     assert json.loads((tmp_path / "config.json").read_text())["qr_id"] == QR
 

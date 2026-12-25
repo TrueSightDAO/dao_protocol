@@ -253,7 +253,9 @@ def certificate_exists(qr_code: str) -> bool:
 
 def fetch_mark(dest: Path) -> Path:
     url = f"{API}/repos/{MARK_REPO}/contents/{MARK_PATH}"
-    r = requests.get(url, headers={**_headers(), "Accept": "application/vnd.github.raw"}, timeout=60)
+    r = requests.get(
+        url, headers={**_headers(), "Accept": "application/vnd.github.raw"}, timeout=60
+    )
     if r.status_code != 200 or not r.content:
         raise RuntimeError(f"signature mark fetch HTTP {r.status_code}")
     dest.write_bytes(r.content)
@@ -318,8 +320,17 @@ def render(cfg: dict, workdir: Path) -> bytes:
     mark = fetch_mark(workdir / "mark.png")
     out = workdir / "out"
     proc = subprocess.run(
-        [sys.executable, str(RENDERER), "--config", str(cfg_path), "--mark", str(mark),
-         "--outdir", str(out)] + ([] if cfg.get("with_photo") else ["--no-photo"]),
+        [
+            sys.executable,
+            str(RENDERER),
+            "--config",
+            str(cfg_path),
+            "--mark",
+            str(mark),
+            "--outdir",
+            str(out),
+        ]
+        + ([] if cfg.get("with_photo") else ["--no-photo"]),
         capture_output=True,
         text=True,
         timeout=RENDER_TIMEOUT_S,
@@ -357,7 +368,9 @@ def issue_for_qr(qr_code: str, *, sync_always: bool = False) -> dict:
             raise CertificateSkip("guardian name is over 80 characters; needs a human look")
         if certificate_exists(qr_code):
             return Outcome(
-                "exists", qr_code, path=certificate_path(qr_code),
+                "exists",
+                qr_code,
+                path=certificate_path(qr_code),
                 synced=sync_always and dispatch_sync(),
             ).as_dict()
         row = tree_row(sheets.get_values(OPS_SHEET_ID, f"'{SUNMINT_TAB}'!A:V") or [], qr_code)
@@ -368,7 +381,9 @@ def issue_for_qr(qr_code: str, *, sync_always: bool = False) -> dict:
         path = upload(qr_code, pdf)
     except CertificateSkip as exc:
         logger.info("tree_certificate: %s skipped -- %s", qr_code, exc)
-        return Outcome("skipped", qr_code, str(exc), synced=sync_always and dispatch_sync()).as_dict()
+        return Outcome(
+            "skipped", qr_code, str(exc), synced=sync_always and dispatch_sync()
+        ).as_dict()
     except Exception as exc:  # noqa: BLE001 - must never fail the triggering event
         logger.error("tree_certificate: %s FAILED -- %s", qr_code, exc)
         return Outcome(
