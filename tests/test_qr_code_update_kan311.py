@@ -235,3 +235,71 @@ def test_dispatch_verified_attaches_the_submitter(monkeypatch):
     dao._dispatch_verified("t", {"success": True}, {"intake": "I"})
     dao._dispatch_verified("t", None, {"intake": "I"})
     assert calls == [{"intake": "I", "submitter": GOVERNOR}, {"intake": "I"}]
+
+
+# --- governor/admin rename re-issues the certificate (Gary, 2026-12-25) ------------
+
+
+class _CertSpy:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, qr_code, **kw):
+        self.calls.append((qr_code, kw))
+        return {"status": "reissued" if kw.get("reissue") else "skipped", "qr_code": qr_code}
+
+
+def _rename(new_name):
+    return m.parse(_text(f"- QR Code: {QR}", f"- Tree Guardian Name: {new_name}"))
+
+
+def test_a_governor_rename_marks_the_plan_and_reissues_the_certificate(monkeypatch):
+    _fake_sheets(monkeypatch, [_row(guardian="Hans-Martin Heierling")])
+    spy = _CertSpy()
+    monkeypatch.setattr(m.tree_certificate, "issue_for_qr", spy)
+    update = _rename("House of Heierling")
+    plan = m.build_plan(update, NOW, verified_signer=GOVERNOR)
+    assert plan.guardian_renamed is True and plan.cells["M2"] == "House of Heierling"
+    m._issue_certificate(update, plan)
+    assert spy.calls == [(QR, {"reissue": True})]
+    assert plan.certificate["status"] == "reissued"
+
+
+def test_a_first_naming_does_not_reissue(monkeypatch):
+    _fake_sheets(monkeypatch, [_row(guardian="")])
+    spy = _CertSpy()
+    monkeypatch.setattr(m.tree_certificate, "issue_for_qr", spy)
+    update = _rename("Bob")
+    plan = m.build_plan(update, NOW, verified_signer=ORDINARY)
+    assert plan.guardian_renamed is False
+    m._issue_certificate(update, plan)
+    assert spy.calls == [(QR, {"reissue": False})]
+
+
+def test_resubmitting_the_same_name_does_not_reissue(monkeypatch):
+    _fake_sheets(monkeypatch, [_row(guardian="Bob")])
+    spy = _CertSpy()
+    monkeypatch.setattr(m.tree_certificate, "issue_for_qr", spy)
+    update = _rename("Bob")
+    plan = m.build_plan(update, NOW, verified_signer=GOVERNOR)
+    assert plan.guardian_renamed is False
+    m._issue_certificate(update, plan)
+    assert spy.calls == [(QR, {"reissue": False})]
+
+
+def test_a_refused_rename_issues_nothing(monkeypatch):
+    _fake_sheets(monkeypatch, [_row(guardian="Bob")])
+    spy = _CertSpy()
+    monkeypatch.setattr(m.tree_certificate, "issue_for_qr", spy)
+    update = _rename("Mallory")
+    plan = m.build_plan(update, NOW, verified_signer=ORDINARY)
+    assert plan.guardian_renamed is False and plan.refused
+    m._issue_certificate(update, plan)
+    assert spy.calls == []
+
+
+def test_a_guardian_email_override_alone_does_not_reissue(monkeypatch):
+    _fake_sheets(monkeypatch, [_row()])
+    update = m.parse(_text(f"- QR Code: {QR}", "- Tree Guardian Email: new@example.com"))
+    plan = m.build_plan(update, NOW, verified_signer=GOVERNOR)
+    assert plan.guardian_renamed is False

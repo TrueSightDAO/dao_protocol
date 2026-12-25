@@ -24,8 +24,11 @@ which, per sops/SUNMINT_CERTIFICATE_ISSUE_SOP.md:
 My Trees and truesight.me/qr show the download link by probing exactly that path, so
 the upload IS the reference -- no manifest field to write.
 
-One certificate per QR: an existing PDF is never overwritten (a certificate is a durable
-record; re-issue stays a manual, ``--force`` operation in Sophia's tool). Every failure
+One certificate per QR: an existing PDF is never overwritten -- a certificate is a durable
+record -- with ONE exception (Gary, 2026-12-25): when a verified governor/admin renames the
+guardian (the KAN-311 override path in ``native/qr_code_update.py``), the caller passes
+``reissue=True`` and the PDF is re-rendered from the new col AD name and replaced in place,
+at the same path, so every existing link keeps working. Every failure
 is logged and returned, never raised: a certificate problem must not fail -- and so
 replay -- the ledger event that triggered it.
 
@@ -244,14 +247,19 @@ def _headers() -> dict:
     return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
 
 
-def certificate_exists(qr_code: str) -> bool:
+def certificate_sha(qr_code: str) -> str | None:
+    """Blob SHA of the published certificate, or None when there is none."""
     url = f"{API}/repos/{ASSETS_REPO}/contents/{certificate_path(qr_code)}"
     r = requests.get(url, headers=_headers(), timeout=30)
     if r.status_code == 200:
-        return True
+        return str(((r.json() or {}) if r.content else {}).get("sha") or "") or "unknown"
     if r.status_code == 404:
-        return False
+        return None
     raise RuntimeError(f"certificate probe HTTP {r.status_code}")
+
+
+def certificate_exists(qr_code: str) -> bool:
+    return certificate_sha(qr_code) is not None
 
 
 def fetch_mark(dest: Path) -> Path:
@@ -272,19 +280,29 @@ def git_blob_sha(data: bytes) -> str:
     return h.hexdigest()
 
 
-def upload(qr_code: str, pdf: bytes) -> str:
-    """Create certs/<qr>__cert.pdf; verify the stored blob. Never overwrites."""
+def upload(qr_code: str, pdf: bytes, replace_sha: str | None = None) -> str:
+    """Create certs/<qr>__cert.pdf, or replace it when ``replace_sha`` (the blob being
+    replaced) is given -- the governor-rename re-issue only. Verifies the stored blob."""
     path = certificate_path(qr_code)
+    body = {
+        "message": (
+            f"Certificate {qr_code} re-issued by Edgar: guardian renamed by governor/admin"
+            if replace_sha
+            else f"Certificate {qr_code} issued by Edgar on tree link"
+        ),
+        "content": base64.b64encode(pdf).decode("ascii"),
+        "branch": "main",
+    }
+    if replace_sha:
+        body["sha"] = replace_sha
     r = requests.put(
         f"{API}/repos/{ASSETS_REPO}/contents/{path}",
         headers=_headers(),
-        json={
-            "message": f"Certificate {qr_code} issued by Edgar on tree link",
-            "content": base64.b64encode(pdf).decode("ascii"),
-            "branch": "main",
-        },
+        json=body,
         timeout=120,
     )
+    if replace_sha and r.status_code in (409, 422):
+        raise RuntimeError(f"re-issue conflict HTTP {r.status_code}: certificate changed meanwhile")
     if r.status_code == 422:  # created by a concurrent issue between probe and PUT
         raise CertificateSkip("certificate appeared while rendering; kept the existing one")
     if r.status_code not in (200, 201):
@@ -349,11 +367,14 @@ def render(cfg: dict, workdir: Path) -> bytes:
 # --- entry point -------------------------------------------------------------------
 
 
-def issue_for_qr(qr_code: str, *, sync_always: bool = False) -> dict:
+def issue_for_qr(qr_code: str, *, sync_always: bool = False, reissue: bool = False) -> dict:
     """Issue the QR's certificate if it is now issuable. Never raises.
 
     ``sync_always``: a tree link changes the cache even when no certificate can be issued
     yet (no guardian name), so the link handler asks for the sync either way.
+    ``reissue``: the guardian was just renamed by a verified governor/admin, so an existing
+    certificate is re-rendered with the new name and replaced (status ``reissued``).
+    Without it an existing certificate is left alone (status ``exists``).
     """
     qr_code = (qr_code or "").strip()
     if not enabled():
@@ -369,7 +390,8 @@ def issue_for_qr(qr_code: str, *, sync_always: bool = False) -> dict:
             raise CertificateSkip("no guardian name yet; issued when one is set")
         if len(awardee) > 80:
             raise CertificateSkip("guardian name is over 80 characters; needs a human look")
-        if certificate_exists(qr_code):
+        existing_sha = certificate_sha(qr_code)
+        if existing_sha and not reissue:
             return Outcome(
                 "exists",
                 qr_code,
@@ -381,7 +403,7 @@ def issue_for_qr(qr_code: str, *, sync_always: bool = False) -> dict:
         cfg = build_config(qr_code, awardee, facts, row, plots)
         with tempfile.TemporaryDirectory(prefix="cert-") as tmp:
             pdf = render(cfg, Path(tmp))
-        path = upload(qr_code, pdf)
+        path = upload(qr_code, pdf, replace_sha=existing_sha if reissue else None)
     except CertificateSkip as exc:
         logger.info("tree_certificate: %s skipped -- %s", qr_code, exc)
         return Outcome(
@@ -393,5 +415,6 @@ def issue_for_qr(qr_code: str, *, sync_always: bool = False) -> dict:
             "failed", qr_code, str(exc)[:300], synced=sync_always and dispatch_sync()
         ).as_dict()
     synced = dispatch_sync()
-    logger.info("tree_certificate: %s published %s (sync dispatched: %s)", qr_code, path, synced)
-    return Outcome("published", qr_code, path=path, synced=synced).as_dict()
+    status = "reissued" if (reissue and existing_sha) else "published"
+    logger.info("tree_certificate: %s %s %s (sync dispatched: %s)", qr_code, status, path, synced)
+    return Outcome(status, qr_code, path=path, synced=synced).as_dict()
