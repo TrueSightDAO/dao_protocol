@@ -43,8 +43,11 @@ Deliberate differences from Apps Script
 * ``resolveContributorNameFromPublicSignature_`` (a TGM-shared helper) is NOT re-resolved
   here: the contributor name Edgar already authenticated from the signature
   (``ctx.intake.contributor_name``) is what goes into col M.
-* ``pingPlotsIndexRebuild_`` (:345, a ``repository_dispatch`` to TrueSightDAO/sunmint that
-  needs a GH PAT in Script Properties) stays on Apps Script -- filed in OPEN_FOLLOWUPS.
+* ``pingPlotsIndexRebuild_`` (:363) is ported as :func:`ping_plots_index_rebuild`, using
+  ``DAO_PROTOCOL_GITHUB_PAT``: once Edgar handles an event the Apps Script never runs.
+* Plot matching is ``fbeUpsertFarm_`` verbatim. Because a created plot leaves Farm ID
+  empty, a repeat submission for the same plot-first farm creates another plot unless it
+  carries the Plot ID -- the GAS does the same (follow-up FB-1, not changed here).
 * Media URLs are passed through unchanged (no base64 mirror in v1), as in the GAS.
 * A skipped event blanks its own bare claim row: the GAS writes no tracking row for it
   either, so leaving a marker behind would only poison the dedupe set.
@@ -53,9 +56,12 @@ Deliberate differences from Apps Script
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+
+import requests
 
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
@@ -100,6 +106,9 @@ D_STATUS = 13
 CLAIMED = "EDGAR CLAIMED"
 PROCESSED = "PROCESSED"
 SKIPPED = "SKIPPED"
+# fbeUpsertFarm_ returned no plot (name slugs to nothing, or an empty plots tab): the
+# tracking row is still written, carrying the submitted plot id.
+NO_PLOT = "NO_PLOT"
 CREATED = "CREATED"
 UPDATED = "UPDATED"
 
@@ -114,12 +123,19 @@ VALID_PLOT_TYPES = (
     "infrastructure",
 )
 
-PLOT_ID_COLS = ("plot id", "plotid", "plot_id")
-FARM_ID_COLS = ("farm id", "farmid", "farm_id", "farm slug")
+# fbeUpsertFarm_ header lists, verbatim (:220-252).
+PLOT_ID_COLS = ("plot id", "plot")
+FARM_ID_COLS = ("farm id", "farm")
 NAME_COLS = ("plot name", "name", "site name")
 AUTHORITY_COLS = ("boundary authority", "authority")
-PLOT_TYPE_COLS = ("plot type", "plot_type")
+PLOT_TYPE_COLS = ("plot type",)
 STATUS_COLS = ("status",)
+
+# pingPlotsIndexRebuild_ (:363): repository_dispatch to the sunmint repo.
+GITHUB_PAT_ENV = "DAO_PROTOCOL_GITHUB_PAT"
+REBUILD_REPO = "TrueSightDAO/sunmint"
+REBUILD_EVENT = "plots-index-rebuild"
+GITHUB_TIMEOUT_S = 20
 
 
 def _q(tab: str) -> str:
@@ -267,8 +283,15 @@ class Plots:
 
     @property
     def plot_col(self) -> int:
+        """``plotCol``, falling back to col A as the GAS does."""
         col = header_index(self.header, PLOT_ID_COLS)
         return col if col >= 0 else 0
+
+    @property
+    def farm_col(self) -> int:
+        """``farmCol``, falling back to col B as the GAS does."""
+        col = header_index(self.header, FARM_ID_COLS)
+        return col if col >= 0 else 1
 
     @property
     def next_row(self) -> int:
@@ -283,11 +306,10 @@ def read_plots() -> Plots:
 
 
 def next_plot_id(plots: Plots) -> str:
-    """``fbeNextPlotId_`` (:169): ``PL-<nnn>``, highest numeric suffix in col A + 1."""
-    plot_col = plots.plot_col
+    """``fbeNextPlotId_`` (:180): ``PL-<nnn>``, highest numeric suffix in col A + 1."""
     highest = 0
     for row in plots.rows[1:]:
-        match = re.match(r"^PL-(\d+)$", _s(_cell(row, plot_col)), re.IGNORECASE)
+        match = re.match(r"^PL-(\d+)$", _s(_cell(row, 0)), re.IGNORECASE)
         if match:
             highest = max(highest, int(match.group(1)))
     return "PL-" + str(highest + 1).zfill(3)
@@ -316,29 +338,34 @@ def plan_for(parsed: Parsed, plots: Plots) -> Plan:
             plot_type_warning=parsed.plot_type_warning,
         )
 
+    if not plots.rows:
+        # :218 -- data.length === 0
+        return Plan(
+            outcome=NO_PLOT, plot_id=parsed.plot_id, plot_type_warning=parsed.plot_type_warning
+        )
     header = plots.header
     plot_col = plots.plot_col
-    farm_col = header_index(header, FARM_ID_COLS)
+    farm_col = plots.farm_col
     name_col = header_index(header, NAME_COLS)
     slug = farm_slug(parsed.farm_name)
+    if not slug:
+        # fbeUpsertFarm_ :206 -- a name that slugs to nothing upserts nothing; the GAS
+        # still appends the tracking row, with no plot id.
+        return Plan(
+            outcome=NO_PLOT, plot_id=parsed.plot_id, plot_type_warning=parsed.plot_type_warning
+        )
     wanted_plot = parsed.plot_id.strip()
 
+    # :226-230 -- match key is the submitted plot id, else the farm slug; a row matches
+    # when its raw plot id OR its raw farm id (lower-cased, NOT re-slugged) equals it.
+    match_key = wanted_plot.lower() if wanted_plot else slug
     match_row = None
     for i, row in enumerate(plots.rows[1:], start=2):
-        row_plot = _s(_cell(row, plot_col))
-        if wanted_plot and row_plot.lower() == wanted_plot.lower():
+        row_plot = _s(_cell(row, plot_col)).lower()
+        row_farm = _s(_cell(row, farm_col)).lower()
+        if row_plot == match_key or row_farm == match_key:
             match_row = i
             break
-        if slug and farm_col >= 0:
-            row_slug = farm_slug(_s(_cell(row, farm_col)))
-            if row_slug and row_slug == slug:
-                match_row = i
-                break
-        if name_col >= 0:
-            row_name = _s(_cell(row, name_col)).lower()
-            if row_name and row_name == parsed.farm_name.strip().lower():
-                match_row = i
-                break
 
     if match_row is not None:
         existing_id = _s(_cell(plots.rows[match_row - 1], plot_col))
@@ -522,14 +549,14 @@ def handle(ctx: NativeContext) -> Plan:
         return plan
 
     writes: list = []
-    if plan.created:
+    if plan.outcome == NO_PLOT:
+        pass
+    elif plan.created:
         dest = plots.next_row
         width = len(plan.new_plot_row)
         writes.append(
             {
-                "range": (
-                    f"{_q(PLOTS_TAB)}!A{dest}:{_col_letter(max(width - 1, 0))}{dest}"
-                ),
+                "range": (f"{_q(PLOTS_TAB)}!A{dest}:{_col_letter(max(width - 1, 0))}{dest}"),
                 "values": [plan.new_plot_row],
             }
         )
@@ -559,6 +586,8 @@ def handle(ctx: NativeContext) -> Plan:
         }
     )
     sheets.batch_update(SHEET_ID, writes)
+    if plan.created:
+        ping_plots_index_rebuild()
     logger.info(
         "farm_boundary: %s farm=%s plot=%s%s msg_id=%s",
         plan.outcome,
@@ -568,6 +597,34 @@ def handle(ctx: NativeContext) -> Plan:
         message_id,
     )
     return plan
+
+
+def ping_plots_index_rebuild() -> bool:
+    """``pingPlotsIndexRebuild_`` (:363) -- best effort, never raises.
+
+    Once Edgar handles the event the Apps Script never runs, so this dispatch has to
+    live here or plots/index.geojson would stop rebuilding after a new plot.
+    """
+    token = (os.environ.get(GITHUB_PAT_ENV) or "").strip()
+    if not token:
+        logger.info("farm_boundary: ping skipped -- %s not set", GITHUB_PAT_ENV)
+        return False
+    try:
+        resp = requests.post(
+            f"https://api.github.com/repos/{REBUILD_REPO}/dispatches",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "truesight-autopilot",
+            },
+            json={"event_type": REBUILD_EVENT},
+            timeout=GITHUB_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001 - Apps Script logs and returns false
+        logger.warning("farm_boundary: plots-index-rebuild ping failed", exc_info=True)
+        return False
+    logger.info("farm_boundary: ping plots-index-rebuild -> %s", resp.status_code)
+    return resp.status_code in (202, 204)
 
 
 def dedupe_key(text: str) -> str:
