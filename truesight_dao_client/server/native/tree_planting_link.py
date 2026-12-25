@@ -16,6 +16,9 @@ On a tree link the "your tree has been planted" email goes to the QR owner (col 
 Script behaviour) and, separately, to the tree guardian (col AJ) when one is on file; col AB is
 stamped when either is sent (:func:`_send_notifications`).
 
+After a committed tree link Edgar issues the tree's certificate when a guardian name is on
+file, and refreshes the lineage-assets cache (``certificates/tree_certificate.py``).
+
 Not ported yet: the immediate ``tree-index-rebuild`` repository_dispatch fired by the reject path.
 """
 
@@ -26,6 +29,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from ..certificates import tree_certificate
 from ..services import tree_planted_notification as tree_mail
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, register, managed_ledger_key
@@ -458,6 +462,7 @@ class Plan:
     guardian_email: str = ""
     guardian_name: str = ""
     notified: dict[str, str] = field(default_factory=dict)
+    certificate: dict[str, object] = field(default_factory=dict)
 
 
 def _refuse(plan: Plan, reason: str) -> Plan:
@@ -820,9 +825,20 @@ def handle(ctx: NativeContext) -> Plan:
     if ctx.intake is not None:
         _complete_tracking(ctx.intake, plan)
     _send_notifications(plan)
+    _issue_certificate(plan)
     for refusal in plan.refused:
         logger.info("tree_planting_link: %s REFUSED -- %s", plan.qr_code, refusal)
     return plan
+
+
+def _issue_certificate(plan: Plan) -> None:
+    """A committed TREE link: issue the certificate (if the guardian is named) and refresh
+    the lineage-assets cache. Plot-only links have no tree to certify; rejects link nothing.
+    Never raises (tree_certificate swallows and reports)."""
+    if plan.planting is None or plan.qr_row is None or plan.outcome != "LINKED":
+        return
+    plan.certificate = tree_certificate.issue_for_qr(plan.qr_code, sync_always=True)
+    logger.info("tree_planting_link: %s certificate %s", plan.qr_code, plan.certificate)
 
 
 def _send_notifications(plan: Plan) -> None:

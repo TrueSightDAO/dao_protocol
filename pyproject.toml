@@ -65,7 +65,7 @@ where = ["."]
 include = ["truesight_dao_client*"]
 
 [tool.setuptools.package-data]
-truesight_dao_client = ["server/data/*.json"]
+truesight_dao_client = ["server/data/*.json", "server/certificates/*.png"]
 
 # ---------------------------------------------------------------------------
 # Dev/test tooling (KAN-281). CI installs these via `pip install -e ".[dev]"`.

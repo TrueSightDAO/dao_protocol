@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+from ..certificates import tree_certificate
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, Submitter, register
 
@@ -274,6 +275,7 @@ class Plan:
     tracking: dict[str, object] = field(default_factory=dict)
     outcome: str = ""
     override_text_ignored: str = ""  # KAN-311: text signer, recorded but never trusted
+    certificate: dict[str, object] = field(default_factory=dict)
 
 
 def _stripe_writes(update: QrUpdate) -> dict[str, object]:
@@ -500,9 +502,22 @@ def handle(ctx: NativeContext) -> Plan:
         )
     if ctx.intake is not None:
         _complete_tracking(ctx.intake, plan)
+    _issue_certificate(update, plan)
     for refusal in plan.refused:
         logger.info("qr_code_update: %s REFUSED -- %s", plan.qr_code, refusal)
     return plan
+
+
+def _issue_certificate(update: QrUpdate, plan: Plan) -> None:
+    """A guardian name was just written: if the tree is already linked, this is the moment
+    its certificate becomes issuable. tree_certificate re-reads col AD itself and skips a
+    QR that is not linked yet (the link event issues it then). Never raises."""
+    if not update.guardian_name or plan.outcome != "updated":
+        return
+    if not any(v == update.guardian_name for v in plan.cells.values()):
+        return  # the guarded write was refused
+    plan.certificate = tree_certificate.issue_for_qr(plan.qr_code)
+    logger.info("qr_code_update: %s certificate %s", plan.qr_code, plan.certificate)
 
 
 def dedupe_key(text: str) -> str:
