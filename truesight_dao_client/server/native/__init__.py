@@ -47,3 +47,4 @@ __all__ = [
 ]
 
 from . import retail_field_report  # noqa: E402,F401  KAN-317
+from . import reservation  # noqa: E402,F401  KAN-320 [RESERVATION EVENT]
