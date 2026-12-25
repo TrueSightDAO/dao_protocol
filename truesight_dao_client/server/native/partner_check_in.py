@@ -50,6 +50,8 @@ Deliberate differences from Apps Script
   claims nothing.
 * Apps Script's per-row try/catch (``errors++`` / ``Logger.log``) has no meaning here:
   a raise out of :func:`handle` is the error report.
+* An event Apps Script would skip (no body Update ID, or neither Partner ID nor
+  Contributor Name) is refused at claim time, so it never leaves a marker row.
 """
 
 from __future__ import annotations
@@ -108,16 +110,12 @@ C_RESTOCK_SKU = 13
 
 NOTES_MAX_CHARS = 2000  # .slice(0, 2000)
 
-# TODO(envoy): the open-claim sentinel. Apps Script has no claim concept -- its only
-# dedupe is "Update ID already in col K" -- so the marker has to sit in the one
-# column a real result row always fills with a timestamp (col A, Submitted At),
-# transposing the store_add / contributor_add ``status=CLAIMED`` pattern. Confirm the
-# sentinel spelling against the sibling flows before this ships.
+# Open-claim sentinel in col A (Submitted At), which a completed row always fills
+# with a timestamp.
 CLAIMED = "EDGAR CLAIMED"
 
 RECORDED = "recorded"
 SKIPPED = "skipped"
-ERROR = "error"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -285,30 +283,35 @@ def _claimed_row(update_id: str) -> int | None:
     return None
 
 
-def _claim_update_id(meta: IntakeMeta) -> str:
-    """The GAS dedupe key for this intake: the event BODY's ``Update ID`` field.
+def _body_update_id(text: str) -> str:
+    """The GAS dedupe key: the event BODY's ``Update ID`` (compared against col K)."""
+    return _s(parse(text).fields.get("update_id")).strip()
 
-    TODO(envoy): ``claim`` is only handed the IntakeMeta. If IntakeMeta carries the
-    event text we key on the body's ``Update ID`` (the value Apps Script compares
-    against col K); otherwise we fall back to Edgar's meta update id. Confirm which
-    attribute (if any) exposes the text.
-    """
-    text = _s(getattr(meta, "text", ""))
-    if text:
-        body_id = _s(parse(text).fields.get("update_id")).strip()
-        if body_id:
-            return body_id
-    return _s(getattr(meta, "update_id", "")).strip()
+
+def _skip_reason(fields: dict) -> str:
+    """Why Apps Script would skip this event without writing a row ('' = it records)."""
+    if not _s(fields.get("update_id")).strip():
+        return "no Update ID"
+    if not _s(fields.get("partner_id")).strip() and not _s(fields.get("contributor_name")).strip():
+        return "missing both partner_id and contributor_name"
+    return ""
 
 
 # --------------------------------------------------------------------------- claim row
 
 
 def claim(meta: IntakeMeta) -> None:
-    """Append the Partner Check-ins row Apps Script dedupes on, before the intake row."""
-    update_id = _claim_update_id(meta)
-    if not update_id:
-        raise NotApplicable("no update id to claim")
+    """Append the Partner Check-ins row Apps Script dedupes on, before the intake row.
+
+    An event Apps Script would skip is never claimed, so no marker row is left behind.
+    """
+    parsed = parse(meta.text)
+    if parsed.error:
+        raise NotApplicable(parsed.error)
+    reason = _skip_reason(parsed.fields)
+    if reason:
+        raise NotApplicable(reason)
+    update_id = _body_update_id(meta.text)
     if any(_cell(row, C_UPDATE_ID).strip() == update_id for row in _rows()):
         raise NotApplicable(f"update id {update_id} is already on {PARTNER_CHECK_INS_SHEET}")
     sheets.append_row_raw(
@@ -332,11 +335,9 @@ def _blank_claim(update_id: str) -> None:
 
 def release(meta: IntakeMeta) -> None:
     """Blank OUR still-open claim so Apps Script processes the event; never a result."""
-    update_id = _claim_update_id(meta)
-    if not update_id:
-        logger.info("partner_check_in: no update id to release")
-        return
-    _blank_claim(update_id)
+    update_id = _body_update_id(meta.text)
+    if update_id:
+        _blank_claim(update_id)
 
 
 def open_claims() -> list:
@@ -360,82 +361,33 @@ class Plan:
     row: list | None = None
     error_message: str = ""
 
-    def as_dict(self) -> dict:
-        return {
-            "outcome": self.outcome,
-            "update_id": self.update_id,
-            "partner_id": self.partner_id,
-            "contributor_name": self.contributor_name,
-            "row": list(self.row) if self.row else [],
-            "error_message": self.error_message,
-        }
-
 
 # --------------------------------------------------------------------------- handle
 
 
-def _meta_update_id(ctx: NativeContext) -> str:
-    return _s(ctx.intake.update_id).strip() if ctx.intake is not None else ""
-
-
-def _write(row: list, update_id: str) -> None:
-    """Complete OUR claim row in ONE write; append if the claim row has vanished."""
-    audit_row = _claimed_row(update_id)
-    if audit_row is None:
-        logger.warning(
-            "partner_check_in: no open claim row for %s -- appending the result row instead",
-            update_id,
-        )
-        sheets.append_row_raw(MAIN_LEDGER_SPREADSHEET_ID, _rng(), row)
-        return
-    sheets.batch_update(
-        MAIN_LEDGER_SPREADSHEET_ID,
-        [{"range": _rng(audit_row), "values": [row]}],
-    )
-
-
 def handle(ctx: NativeContext) -> Plan:
     """Record one claimed partner check-in exactly as Apps Script would, or skip it."""
-    write = not ctx.dry_run
     parsed = parse(ctx.text)
-    fields = parsed.fields
-
     if parsed.error:
-        # Apps Script never picks up a row without the tag, so this can only happen
-        # when the flow is handed a body that does not carry it.
-        return Plan(outcome=ERROR, error_message=parsed.error)
-
-    update_id = _s(fields.get("update_id")).strip() or _meta_update_id(ctx)
-    partner_id = _s(fields.get("partner_id")).strip()
-    contributor_name = _s(fields.get("contributor_name")).strip()
-
-    def skip(reason: str) -> Plan:
-        # Apps Script writes NO row for a skipped event (skipped++, continue). Hand any
-        # claim back so the still-on cron reaches the same verdict from the same data.
-        if write and update_id and _claimed_row(update_id) is not None:
-            _blank_claim(update_id)
-        logger.info(
-            "partner_check_in: skipped %s (%s)", update_id or "<no update id>", reason
-        )
-        return Plan(
-            outcome=SKIPPED,
-            update_id=update_id,
-            partner_id=partner_id,
-            contributor_name=contributor_name,
-        )
-
-    if not update_id:
-        return skip("no Update ID")
-    if not partner_id and not contributor_name:
-        return skip("missing both partner_id and contributor_name")
-
+        raise NotApplicable(parsed.error)
+    fields = parsed.fields
+    plan = Plan(
+        update_id=_s(fields.get("update_id")).strip(),
+        partner_id=_s(fields.get("partner_id")).strip(),
+        contributor_name=_s(fields.get("contributor_name")).strip(),
+    )
+    reason = _skip_reason(fields)
+    if reason:
+        # claim() refuses these, so this is only reached in shadow / dry runs.
+        logger.info("partner_check_in: skipped %s (%s)", plan.update_id or "-", reason)
+        plan.outcome = SKIPPED
+        return plan
     # Submitted By is the signature line, falling back to the signature field, and it
     # is written to BOTH Digital Signature (col L) and Submitted By (col M).
     submitted_by = signature(ctx.text) or _s(fields.get("my_digital_signature")).strip()
-
-    row = check_in_row(
-        partner_id=partner_id,
-        contributor_name=contributor_name,
+    plan.row = check_in_row(
+        partner_id=plan.partner_id,
+        contributor_name=plan.contributor_name,
         check_in_date=_s(fields.get("check_in_date")),
         method=_s(fields.get("method")),
         stock_status=_s(fields.get("stock_status")),
@@ -443,33 +395,24 @@ def handle(ctx: NativeContext) -> Plan:
         restock_quantity=_s(fields.get("restock_quantity")),
         next_check_in_date=_s(fields.get("next_check_in_date")),
         notes=_s(fields.get("notes")),
-        update_id=update_id,
+        update_id=plan.update_id,
         digital_signature=submitted_by,
         submitted_by=submitted_by,
         restock_sku=_s(fields.get("restock_sku")),
     )
-    if write:
-        _write(row, update_id)
-    return Plan(
-        outcome=RECORDED,
-        update_id=update_id,
-        partner_id=partner_id,
-        contributor_name=contributor_name,
-        row=row,
-    )
+    plan.outcome = RECORDED
+    if ctx.dry_run:
+        return plan
+    row = _claimed_row(plan.update_id)
+    if row is None:
+        raise RuntimeError(f"partner_check_in: claim row for {plan.update_id} vanished")
+    sheets.batch_update(MAIN_LEDGER_SPREADSHEET_ID, [{"range": _rng(row), "values": [plan.row]}])
+    return plan
 
 
 def dedupe_key(text: str) -> str:
-    """A stable non-PII id for the shadow log: the body's ``Update ID``.
-
-    Unlike store_add (which keys on the body's ``Request Transaction ID``), the
-    Partner Check-ins dedupe column IS the payload's own ``Update ID`` field.
-    """
-    update_id = _s(parse(text).fields.get("update_id")).strip()
-    if update_id:
-        return update_id
-    match = re.search(r"Request Transaction ID:\s*(\S+)", text or "")
-    return match.group(1) if match else ""
+    """A stable non-PII id for the shadow log: the body's ``Update ID``."""
+    return _body_update_id(text)
 
 
 SPEC = register(
