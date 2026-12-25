@@ -19,12 +19,24 @@ in the status column J. The cron skips the message (col B) and the booking stage
 the row (they only take a blank J). handle() completes that same row in place; release()
 blanks A/B and sets J to RELEASED_BY so the cron appends its own row instead.
 
-TODO(KAN-320) -- deliberately not guessed, verify before arming the flow:
-* rsvResolveQrLedgerUrl_ was NOT read; _resolve_qr_ledger_url() implements the listing
-  redirect lookup (rsvResolveRedirect_) plus the documented RSV_MAIN_LEDGER_KEY routing.
-* looksLikeLabelLeak_ is approximated by _looks_like_label_leak().
-* the Apps Script notifyTreasuryCachePublisher_('process_reservation') ping is left to
-  the publisher's own 30-minute safety cron (same call as sales_capture).
+Write order -- money first, then the record that stops a second booking
+-----------------------------------------------------------------------
+The runner releases a claim on ANY handler exception, and ``release`` only hands back a
+stub whose J is still ``CLAIMED_BY``. So the moment the cash leg lands, the QR Code Sales
+row is filled (J = RESERVED); only then is the QR sheet touched. A failure after the cash
+leg can therefore never re-expose the event to Apps Script and book the money twice. (The
+GAS order is cash leg -> QR status -> owner email -> sales row.)
+
+Deliberate differences from Apps Script
+---------------------------------------
+* rsvResolveRedirect_ references ``RSV_SHIPMENT_LISTING_SHEET_NAME``, which is defined
+  nowhere, so in GAS the listing lookup always throws and falls through to the HTTP
+  redirect walk. Here it is :func:`sales_managed_ledger.resolve_redirect`, the native port
+  of the same ``resolveRedirect`` (listing L -> AB, then HTTP + JS redirects).
+* Ledger I/O uses ``managed_ledger_key()``, like every native ledger writer.
+* No authority check -- the GAS has none either. Flagged on KAN-320, not changed here.
+* notifyTreasuryCachePublisher_('process_reservation') is left to the publisher's own
+  30-minute safety cron (same call as sales_capture).
 """
 
 from __future__ import annotations
@@ -34,7 +46,8 @@ import re
 from dataclasses import dataclass, field
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, register
+from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, managed_ledger_key, register
+from .sales_managed_ledger import resolve_redirect
 
 logger = logging.getLogger("dao_protocol.native.reservation")
 
@@ -47,7 +60,6 @@ MAIN_LEDGER_ID = "1GE7PUq-UT6x2rBN-Q2ksogbWpgyuh2SaxJyG_uEK6PU"
 CHAT_LOGS_TAB = "Telegram Chat Logs"
 SALES_TAB = "QR Code Sales"
 QR_TAB = "Agroverse QR codes"
-LEDGER_LISTING_TAB = "Shipment Ledger Listing"
 AGL_TX_TAB = "Transactions"
 MAIN_LEDGER_TAB = "offchain transactions"
 
@@ -71,13 +83,7 @@ QR_CODE = 0  # A
 QR_LEDGER = 2  # C
 QR_STATUS = 3  # D
 QR_OWNER_EMAIL = 11  # L
-QR_SOLD_DATE = 26  # AA
 
-LISTING_LEDGER_URL = 11  # Shipment Ledger Listing col L
-LISTING_RESOLVED_URL = 27  # Shipment Ledger Listing col AB
-
-# QRs whose ledger column (C) is this land revenue on the main DAO offchain ledger.
-MAIN_LEDGER_KEY = "https://agroverse.shop/agl4"
 
 STATUS_RESERVED = "RESERVED"
 STATUS_IGNORED = "IGNORED"
@@ -87,26 +93,23 @@ CATEGORY_ASSETS = "Assets"
 CLAIMED_BY = "Edgar native (KAN-320) - claimed"
 RELEASED_BY = "Edgar native (KAN-320) - released to Apps Script"
 
-REMARK_MISSING = "IGNORED: [RESERVATION EVENT] missing QR or Sale Price after parse."
+REMARK_MISSING = "IGNORED: [RESERVATION EVENT] missing QR Code or Sale Price after parse."
 REMARK_QR_NOT_FOUND = "IGNORED: QR {qr} not found in Agroverse QR codes (mint first)."
 
-_KNOWN_LABELS = (
-    "Buyer",
-    "Buyer Email",
-    "QR Code",
-    "Payment Collected By",
-    "Currency",
-    "Sale Price",
-    "Note",
-    "Attached Filename",
-    "Submission Source",
-    "Stripe Session ID",
-    "Sold By",
-)
+_LABEL_LEAK_RE = re.compile(r"^[A-Z][A-Za-z0-9 /&()_-]{0,60}:")
+_NONE_RE = re.compile(r"^(\(none\)|none)$", re.I)
+_PRICE_RE = re.compile(r"\d+\.?\d*|\.\d+")
 
 
 def _q(tab: str) -> str:
     return sheets.quoted_prefix(tab)
+
+
+def _text(value: object) -> object:
+    """A string Sheets would read as a formula is written as text."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
 
 
 def _cell(row: list, idx: int) -> str:
@@ -114,9 +117,21 @@ def _cell(row: list, idx: int) -> str:
 
 
 def _looks_like_label_leak(raw: str) -> bool:
-    """TODO(KAN-320): approximation of the Apps Script looksLikeLabelLeak_."""
-    value = (raw or "").strip().rstrip(":")
-    return value.lower() in {label.lower() for label in _KNOWN_LABELS}
+    """``looksLikeLabelLeak_`` (Parse Telegram ChatLogs.js:604), verbatim."""
+    v = str(raw if raw is not None else "").strip()
+    if not v:
+        return False
+    if v[0] == "-":
+        return True
+    if "@" in v:
+        return False
+    return bool(_LABEL_LEAK_RE.match(v)) and v.index(":") != len(v) - 1
+
+
+def _optional(raw: str) -> str:
+    """``normalizeSalesEventOptionalField``: blank, ``none`` and ``(none)`` -> ''."""
+    t = str(raw or "").strip()
+    return "" if not t or _NONE_RE.match(t) else t
 
 
 def _field(message: str, label: str) -> str:
@@ -132,15 +147,15 @@ def _field(message: str, label: str) -> str:
 
 
 def _price(value: str):
-    """parseFloat of the digit-and-dot remainder, or '' when it is not a number."""
-    digits = re.sub(r"[^0-9.]", "", value or "")
-    if not digits:
+    """``parseFloat(String(raw).replace(/[^0-9.]/g, ''))``; '' when NaN.
+
+    parseFloat reads the longest numeric PREFIX, so ``1.2.3`` is 1.2 and ``.5`` is 0.5.
+    """
+    match = _PRICE_RE.match(re.sub(r"[^0-9.]", "", value or ""))
+    if not match:
         return ""
-    try:
-        value = float(digits)
-    except ValueError:
-        return ""
-    return int(value) if value.is_integer() else value
+    number = float(match.group(0))
+    return int(number) if number.is_integer() else number
 
 
 @dataclass
@@ -165,14 +180,14 @@ def parse_event(message: str) -> Reservation | None:
         return None
     return Reservation(
         buyer=_field(msg, "Buyer"),
-        buyer_email=_field(msg, "Buyer Email"),
+        buyer_email=_optional(_field(msg, "Buyer Email")),
         qr_code=_field(msg, "QR Code"),
         payment_collected_by=_field(msg, "Payment Collected By"),
         currency=(_field(msg, "Currency") or CURRENCY_USD).upper(),
         sale_price=_price(_field(msg, "Sale Price")),
-        note=_field(msg, "Note"),
-        attached_filename=_field(msg, "Attached Filename"),
-        submission_source=_field(msg, "Submission Source"),
+        note=_optional(_field(msg, "Note")),
+        attached_filename=_optional(_field(msg, "Attached Filename")),
+        submission_source=_optional(_field(msg, "Submission Source")),
     )
 
 
@@ -206,49 +221,39 @@ def _chat_log_row(message_id: str) -> list:
     return []
 
 
-def _stub_row(update_id: str, message_id: str, rows: list | None = None) -> int | None:
+def _stub_row(update_id: str, message_id: str) -> int | None:
     """1-based QR Code Sales row of our claim stub (A = update id, B = message id)."""
-    rows = _sales_rows() if rows is None else rows
+    rows = _sales_rows()
     for i in range(len(rows) - 1, 0, -1):
         if _cell(rows[i], 0) == update_id and _cell(rows[i], QS_MESSAGE_ID) == message_id:
             return i + 1
     return None
 
 
-def _valid_ledger_urls() -> set[str]:
-    rows = _rows(MAIN_LEDGER_ID, f"{_q(LEDGER_LISTING_TAB)}!A:L")
-    return {_cell(r, LISTING_LEDGER_URL) for r in rows[1:] if _cell(r, LISTING_LEDGER_URL)}
+_SHEETS_URL_RE = re.compile(r"docs\.google\.com/spreadsheets")
 
 
-def _resolve_redirect(url: str) -> str:
-    """rsvResolveRedirect_: Shipment Ledger Listing col L -> col AB, else the URL."""
-    want = (url or "").strip()
-    if not want:
-        return ""
-    try:
-        rows = _rows(MAIN_LEDGER_ID, f"{_q(LEDGER_LISTING_TAB)}!A:AB")
-        for row in rows[1:]:
-            if _cell(row, LISTING_LEDGER_URL) == want:
-                resolved = _cell(row, LISTING_RESOLVED_URL)
-                if resolved:
-                    return resolved
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("reservation: listing redirect lookup failed: %s", exc)
-    # TODO(KAN-320): rsvResolveRedirect_ then follows HTTP redirects (up to 10 hops).
-    return want
+def qr_ledger_url(qr_row: list) -> str:
+    """``rsvResolveQrLedgerUrl_``: a docs URL in col C, else col L, else resolve C || L."""
+    c = _cell(qr_row, QR_LEDGER)
+    l_value = _cell(qr_row, QR_OWNER_EMAIL)
+    if _SHEETS_URL_RE.search(c):
+        return c
+    if _SHEETS_URL_RE.search(l_value):
+        return l_value
+    want = c or l_value
+    return resolve_redirect(want) if want else ""
 
 
-def _qr_ledger_url(qr_code: str, qr_rows: list, valid: set[str]) -> str:
-    """The QR's ledger URL (col C), accepted only when it is a listed ledger URL."""
-    idx = _qr_row_index(qr_rows, qr_code)
-    if idx is None:
-        return ""
-    url = _cell(qr_rows[idx], QR_LEDGER)
-    if not url:
-        return ""
-    if url == MAIN_LEDGER_KEY:
-        return f"https://docs.google.com/spreadsheets/d/{MAIN_LEDGER_ID}/edit"
-    return url if url in valid else ""
+def ledger_tab(spreadsheet_id: str) -> str:
+    """``getSheetByName('Transactions') || getSheetByName('offchain transactions')``."""
+    for tab in (AGL_TX_TAB, MAIN_LEDGER_TAB):
+        try:
+            sheets.sheet_id(spreadsheet_id, tab, key_path=managed_ledger_key())
+        except KeyError:
+            continue
+        return tab
+    return ""
 
 
 def _ledger_spreadsheet_id(url: str) -> str:
@@ -275,9 +280,7 @@ class Plan:
 
 
 def _num_str(value) -> str:
-    """Render a number the way JavaScript string concatenation would."""
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
+    """JS string concatenation of the price: _price already made whole numbers ints."""
     return str(value)
 
 
@@ -303,7 +306,8 @@ def _sales_row(meta: IntakeMeta, plan: Plan) -> list:
     row[QS_MESSAGE] = plan.message
     row[QS_DATE] = plan.sales_date
     row[QS_STATUS] = plan.outcome
-    row[QS_OWNER_EMAIL] = plan.reservation.buyer_email
+    # rsvAppendQrSalesRow_ gets the buyer email only on the RESERVED path ('' if ignored).
+    row[QS_OWNER_EMAIL] = plan.reservation.buyer_email if plan.outcome == STATUS_RESERVED else ""
     row[QS_REMARKS] = _remarks(plan)
     return row
 
@@ -316,8 +320,8 @@ def _cash_leg_values(plan: Plan) -> list:
     ev = plan.reservation
     return [
         plan.sales_date or "",
-        plan.message,
-        ev.payment_collected_by,
+        _text(plan.message),
+        _text(ev.payment_collected_by),
         ev.sale_price,
         ev.currency or CURRENCY_USD,
         CATEGORY_ASSETS,
@@ -325,20 +329,21 @@ def _cash_leg_values(plan: Plan) -> list:
 
 
 def _book_cash_leg(plan: Plan):
-    """Append the cash leg; return the 1-based row written, or '' when not booked."""
+    """Append the cash leg; return the 1-based row written, or '' when not booked.
+
+    A failing append RAISES: nothing was booked, so the runner may safely release.
+    """
     target = plan.ledger
     if not target:
         return ""
-    values = _cash_leg_values(plan)
-    for tab in (target["tab"], target["alt_tab"]):
-        try:
-            response = sheets.append_row_raw(target["spreadsheet_id"], f"{_q(tab)}!A:F", values)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("reservation: cash leg append to %s failed: %s", tab, exc)
-            continue
-        written = sheets.appended_rows(response)
-        return written[0] if written else ""
-    return ""
+    response = sheets.append_row_raw(
+        target["spreadsheet_id"],
+        f"{_q(target['tab'])}!A:F",
+        _cash_leg_values(plan),
+        key_path=managed_ledger_key(),
+    )
+    written = sheets.appended_rows(response)
+    return written[0] if written else ""
 
 
 def build_plan(meta: IntakeMeta) -> Plan:
@@ -359,15 +364,10 @@ def build_plan(meta: IntakeMeta) -> Plan:
             plan.remark = REMARK_QR_NOT_FOUND.format(qr=event.qr_code)
         else:
             plan.outcome = STATUS_RESERVED
-            url = _qr_ledger_url(event.qr_code, qr_rows, _valid_ledger_urls())
-            target = _resolve_redirect(url) if url else ""
-            spreadsheet_id = _ledger_spreadsheet_id(target)
-            if spreadsheet_id:
-                plan.ledger = {
-                    "spreadsheet_id": spreadsheet_id,
-                    "tab": AGL_TX_TAB,
-                    "alt_tab": MAIN_LEDGER_TAB,
-                }
+            spreadsheet_id = _ledger_spreadsheet_id(qr_ledger_url(qr_rows[idx]))
+            tab = ledger_tab(spreadsheet_id) if spreadsheet_id else ""
+            if tab:
+                plan.ledger = {"spreadsheet_id": spreadsheet_id, "tab": tab}
             else:
                 logger.warning(
                     "reservation: no ledger for QR %s -- cash leg NOT BOOKED",
@@ -405,19 +405,18 @@ def handle(ctx: NativeContext) -> Plan:
         raise RuntimeError(f"reservation: claim row for {meta.update_id} vanished")
     if plan.outcome == STATUS_RESERVED:
         plan.cash_leg_row = _book_cash_leg(plan)
-        if plan.qr_cells:
-            sheets.batch_update(
-                MAIN_LEDGER_ID,
-                [
-                    {"range": f"{_q(QR_TAB)}!{a1}", "values": [[v]]}
-                    for a1, v in plan.qr_cells.items()
-                ],
-            )
         plan.sales_row = _sales_row(meta, plan)
+    # Fill the stub NOW: once J is no longer CLAIMED_BY, release() refuses to hand the
+    # event back, so a later failure cannot make Apps Script book the cash leg again.
     sheets.batch_update(
         OPS_SHEET_ID,
         [{"range": f"{_q(SALES_TAB)}!A{row}:R{row}", "values": [plan.sales_row]}],
     )
+    if plan.qr_cells:
+        sheets.batch_update(
+            MAIN_LEDGER_ID,
+            [{"range": f"{_q(QR_TAB)}!{a1}", "values": [[v]]} for a1, v in plan.qr_cells.items()],
+        )
     logger.info("reservation: %s %s (row %s)", plan.outcome, plan.reservation.qr_code, row)
     return plan
 
@@ -427,6 +426,11 @@ def handle(ctx: NativeContext) -> Plan:
 
 def claim(meta: IntakeMeta) -> None:
     """Append the stub whose col B (message id) the cron dedupes on, J = CLAIMED_BY."""
+    message_id = str(meta.message_id or "").strip()
+    if not message_id:
+        raise NotApplicable("reservation: no message id to claim")
+    if any(_cell(r, QS_MESSAGE_ID) == message_id for r in _sales_rows()[1:]):
+        raise NotApplicable(f"reservation: message {message_id} is already on {SALES_TAB}")
     row = [""] * SALES_WIDTH
     row[0] = meta.update_id
     row[QS_MESSAGE_ID] = meta.message_id
