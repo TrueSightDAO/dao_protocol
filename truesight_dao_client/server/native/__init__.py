@@ -13,6 +13,7 @@ from .runner import RunResult, resolve_mode, run_for_event
 
 # Ported flows register themselves on import. Each defaults to mode ``off`` until
 # DAO_PROTOCOL_NATIVE_<FLOW> (or DAO_PROTOCOL_NATIVE_MODES) arms it on the box.
+from . import program_registration  # noqa: F401
 from . import qr_code_update  # noqa: E402,F401  KAN-282
 from . import currency_definition  # noqa: E402,F401  KAN-315
 from . import inventory_movement  # noqa: E402,F401  KAN-283
