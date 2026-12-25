@@ -54,3 +54,4 @@ from . import reservation  # noqa: E402,F401  KAN-320 [RESERVATION EVENT]
 from . import reservation_settlement  # noqa: E402,F401  KAN-320 [RESERVATION SETTLEMENT EVENT]
 from . import partner_check_in  # noqa: F401
 from . import plot_invalidation  # noqa: F401  # KAN-318 [PLOT INVALIDATION EVENT]
+from . import tree_growth  # noqa: F401  # KAN-318 [TREE GROWTH MONITORING EVENT]
