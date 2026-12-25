@@ -9,10 +9,9 @@ What the flow does
 ==================
 1. :func:`parse` pulls Plot ID / Media URLs / Reason / Retractor Email / Retraction
    Source / My Digital Signature / Request Transaction ID out of the message body.
-2. :func:`gate_status` applies the 3-tier permission gate (v1): Tier 3 sentinel source,
-   Tier 1 a submission whose signature Edgar resolved to a contributor, Tier 2 governor or
-   sentinel. Anything else is recorded as ``PENDING_GOVERNOR`` and nothing is retracted
-   (PR-B4 later approves it).
+2. :func:`gate_status` applies the permission gate on verified identity (see the
+   deliberate differences). Anything not allowed is recorded as ``PENDING_GOVERNOR`` and
+   nothing is retracted (PR-B4 later approves it).
 3. ``PROCESSED`` soft-invalidates the media: the URLs are appended to the plot row's
    "Invalidated Media" column on "SunMint Plots" (created when absent), and the plot
    Status flips to ``needs_revision`` when the plot has no remaining valid media (v1
@@ -34,8 +33,7 @@ the event back to Apps Script unchanged.
 Deliberate differences from Apps Script
 =======================================
 * A missing tracking tab is an error, never a silently created one (the GAS calls
-  ``insertSheet`` + ``appendRow``). TODO(KAN-318): confirm the "Media Retraction" tab
-  already exists on the workbook before relying on this.
+  ``insertSheet`` + ``appendRow``).
 * The GAS writes the plot cells with individual ``setValue`` calls; here the plot cells,
   any new header cell and the tracking row go out in ONE ``batch_update`` (atomic), so a
   plot can never be left half-retracted.
@@ -43,13 +41,13 @@ Deliberate differences from Apps Script
   cell is written only when at least one URL was newly retracted (rewriting an identical
   value is a no-op semantically).
 * Any string Sheets would read as a formula is written as text.
-* **The role gate is on the VERIFIED authority only.** The GAS accepts
-  ``/gary|sophia|truesight/i`` against the typed ``Retractor Email`` line and resolves the
-  tier-1 farmer through ``resolveContributorNameFromPublicSignature_``, so anyone who
-  types a governor address passes. Here the gate is ``ctx.submitter`` (the signer Edgar
-  resolved from the signature) or the governor / sentinel flags the route wrote on this
-  submission Telegram Chat Logs row (cols S / T). The typed email is still what the
-  tracking row records, exactly as in GAS.
+* **The role gate is on VERIFIED identity only** (see :func:`gate_status`). The Apps
+  Script trusts a typed ``Retraction Source: sentinel``, any signature that resolves to
+  a contributor, and a typed email matching ``/gary|sophia|truesight/``. Here a
+  verified governor / sentinel may retract on any plot, another verified signer only on
+  a plot whose Owner or Farmer they are, and anyone else is ``PENDING_GOVERNOR``. The
+  typed email and source are still what the tracking row records, as in GAS.
+* An empty field no longer swallows the next line (``_grab``).
 * An event Apps Script would skip (no Plot ID, or no Media URLs, or no Reason) is refused
   at claim time, so no marker row is ever left in the dedupe set.
 * No ``LockService``: Edgar hands over one submission, so there is no scan to serialise.
@@ -111,6 +109,8 @@ FARM_ID_COLS = ("farm id", "farm")
 INVALIDATED_MEDIA_COLS = ("invalidated media", "invalidated media urls")
 MEDIA_COLS = ("media", "media urls")
 STATUS_COLS = ("status",)
+OWNER_COLS = ("owner",)
+FARMER_COLS = ("farmer",)
 INVALIDATED_MEDIA_HEADER = "Invalidated Media"
 
 # Telegram Chat Logs columns the route fills from the VERIFIED signature (KAN-311).
@@ -188,16 +188,12 @@ _TX_RE = re.compile(r"Request Transaction ID:\s*([^\n]+)", re.IGNORECASE)
 
 
 def _grab(message: str, label: str) -> str:
-    """``grab()`` in extractMediaRetractionInfo_.
+    """``grab()`` in extractMediaRetractionInfo_: a bulleted ``- Label: value`` line.
 
-    The GAS pattern is ``-\\s+<label>:\\s*([^\\n]+)``: the label must be a bulleted
-    "- Label: value" line. The ``\\s*`` after the colon is kept verbatim from the GAS even
-    though it can cross the newline on an EMPTY field (plot_invalidation tightened exactly
-    this); not tightened here to stay faithful to this GAS function.
-    TODO(KAN-318): confirm no live retraction message carries an empty field that would
-    swallow the following line.
+    ``[^\\S\\n]*`` rather than the GAS ``\\s*`` after the colon, so an EMPTY field
+    cannot swallow the next line as its value (same fix as plot_invalidation).
     """
-    m = re.search(r"-\s+" + re.escape(label) + r":\s*([^\n]+)", message, re.IGNORECASE)
+    m = re.search(r"-\s+" + re.escape(label) + r":[^\S\n]*([^\n]+)", message, re.IGNORECASE)
     return _s(m.group(1)) if m else ""
 
 
@@ -250,22 +246,27 @@ def authorized(ctx: NativeContext) -> bool:
     )
 
 
-def gate_status(ctx: NativeContext, source: str) -> str:
-    """The 3-tier permission gate (v1) of ``mrProcessMediaRetractionLocked_``.
+def gate_status(ctx: NativeContext, header: list, plot: list) -> str:
+    """The permission gate of ``mrProcessMediaRetractionLocked_``, on VERIFIED identity.
 
-    Tier 3 -- ``Retraction Source: sentinel``: the automated Sentinel channel.
-    Tier 1 -- the submitter Edgar verified from the message signature. This replaces the
-              GAS ``resolveContributorNameFromPublicSignature_`` lookup, which trusted the
-              signature text without checking who sent the message.
-              TODO(KAN-318): confirm ``ctx.submitter`` is populated ONLY when Edgar
-              resolved the signer to a known contributor (KAN-311).
-    Tier 2 -- :func:`authorized` (verified governor / sentinel flags).
-    Otherwise ``PENDING_GOVERNOR``: recorded, nothing retracted.
+    The Apps Script's tiers trust typed text: Tier 3 a typed ``Retraction Source:
+    sentinel``, Tier 1 ANY signature that resolves to a contributor (not that plot's
+    farmer or lead), Tier 2 a typed email matching ``/gary|sophia|truesight/``. Here,
+    as in the inventory-movement rule (governor 2026-12-22):
+
+    * a verified governor or sentinel (:func:`authorized`) may retract on any plot;
+    * any other verified signer only on a plot whose Owner or Farmer is that signer;
+    * anyone else is ``PENDING_GOVERNOR``: recorded, nothing retracted (the Apps
+      Script's own fallback status).
     """
-    if source == "sentinel":
+    if authorized(ctx):
         return PROCESSED
-    if ctx.submitter is not None or authorized(ctx):
-        return PROCESSED
+    name = _s(ctx.submitter.name).lower() if ctx.submitter is not None else ""
+    if name and plot:
+        for names in (OWNER_COLS, FARMER_COLS):
+            col = _header_index(header, names)
+            if col != -1 and _s(_cell(plot, col)).lower() == name:
+                return PROCESSED
     return PENDING_GOVERNOR
 
 
@@ -495,12 +496,14 @@ def handle(ctx: NativeContext) -> dict:
         # mrProcessMediaRetractionLocked_ logs this and writes NO tracking row.
         logger.info("media_retraction: skipping (missing Plot ID / Media URLs / Reason)")
     else:
-        status = gate_status(ctx, source)
-        if status == PROCESSED:
-            header, rows = read_plots()
-            plan = plan_media_retraction(parsed.plot_id, parsed.media_urls, header, rows)
-            if not plan.row_found:
-                status = PLOT_NOT_FOUND
+        header, rows = read_plots()
+        plan = plan_media_retraction(parsed.plot_id, parsed.media_urls, header, rows)
+        plot = rows[plan.plot_row - 2] if plan.row_found else []
+        status = gate_status(ctx, header, plot)
+        if status != PROCESSED:
+            plan = RetractionPlan()  # recorded only; nothing on the plot changes
+        elif not plan.row_found:
+            status = PLOT_NOT_FOUND
 
     result = {
         "flow": FLOW,
