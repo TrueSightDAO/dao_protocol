@@ -362,7 +362,7 @@ def _design_body(parsed: Parsed) -> dict:
         "design_id": parsed.design_id,
         "email_hash": parsed.email_hash,
         "filename": parsed.filename,
-        "image_url": f"{DESIGNS_RAW}/{parsed.json_path[:-len('.json')]}.png",
+        "image_url": f"{DESIGNS_RAW}/{parsed.json_path[: -len('.json')]}.png",
         "dimensions": parsed.dimensions or "4x2in",
         "created_at": parsed.timestamp,
         "orders": [],
