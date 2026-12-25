@@ -41,9 +41,10 @@ Deliberate differences from Apps Script
   is no window for it to fall off the end of.
 * A missing ``Store Adds`` / ``DApp Remarks`` tab is never silently created.
 * Every write is behind ``ctx.dry_run`` and batched into ``batch_update`` calls.
-* TODO(KAN-317): ``extractMyDigitalSignatureFromText_`` lives in another file of the
-  same GAS project; :func:`_submitted_by` reads the ``My Digital Signature:`` line
-  directly and falls back to Edgar's verified submitter name.
+* The new Hit List row number comes from the append response (``updatedRange``), not
+  ``getLastRow()``, so the AU/AV formulas can never land on another store's row.
+* ``logDappSubmission_`` / ``ensureDappRemarksSheet_`` are the shared ports in
+  :mod:`.retail_field_report` (same GAS project, same Hit List workbook).
 """
 
 from __future__ import annotations
@@ -52,9 +53,9 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from uuid import uuid4
 
 from ..sheets import base as sheets
+from . import retail_field_report as rfr
 from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
 
 logger = logging.getLogger("dao_protocol.native.store_add")
@@ -91,7 +92,6 @@ HIT_LIST_OPENING_HOUR_HEADERS = (
 GOOGLE_LISTING_HEADER = "Google listing"
 HIT_LIST_COL_AU = 47
 HIT_LIST_COL_AV = 48
-HIT_LIST_SCAN_RANGE = "A1:BZ"
 
 STORE_ADDS_HEADERS = (
     "created_at_utc",
@@ -233,19 +233,9 @@ def parse(text: str) -> Parsed:
     return Parsed(fields=fields)
 
 
-_SIG_RE = re.compile(r"My Digital Signature:\s*(\S+)")
-
-
-def _submitted_by(text: str, ctx: NativeContext) -> str:
-    """``extractMyDigitalSignatureFromText_`` (see module TODO)."""
-    match = _SIG_RE.search(str(text or ""))
-    if match:
-        return match.group(1).strip()
-    if ctx.submitter is not None and ctx.submitter.name:
-        return ctx.submitter.name
-    if ctx.intake is not None and ctx.intake.contributor_name:
-        return ctx.intake.contributor_name
-    return ""
+def _submitted_by(text: str) -> str:
+    """``extractMyDigitalSignatureFromText_`` -- shared with the retail field report port."""
+    return rfr.signature(text)
 
 
 # --------------------------------------------------------------------------- Store Adds
@@ -346,10 +336,7 @@ def open_claims() -> list:
 
 
 def _read_grid() -> tuple:
-    grid = (
-        sheets.get_values(HIT_LIST_SPREADSHEET_ID, f"{_q(HIT_LIST_SHEET)}!{HIT_LIST_SCAN_RANGE}")
-        or []
-    )
+    grid = sheets.get_values(HIT_LIST_SPREADSHEET_ID, _q(HIT_LIST_SHEET)) or []
     if not grid:
         raise RuntimeError('store_add: "Hit List" has no header row')
     headers = [_s(h) for h in grid[0]]
@@ -418,20 +405,6 @@ def _scan(grid: list, headers: list, store_key: str) -> tuple:
             match = (i + 1, _s(row_shop), _s(_cell(row, status_i)))
             break
     return backfills, match
-
-
-def _last_row_number() -> int:
-    """Last populated row on the Hit List (GAS ``sheet.getLastRow()``).
-
-    TODO(KAN-317): this counts non-blank col A (Shop Name) cells; a trailing row with
-    content only in other columns would read low.
-    """
-    values = sheets.get_values(HIT_LIST_SPREADSHEET_ID, f"{_q(HIT_LIST_SHEET)}!A:A") or []
-    last = 0
-    for i, row in enumerate(values):
-        if _s(_cell(row, 0)):
-            last = i + 1
-    return last
 
 
 def touch_count_formula(row: int, status: str) -> str:
@@ -510,41 +483,6 @@ def _build_row(
     return row
 
 
-def _log_dapp_submission(shop_name: str, store_status: str, remarks: str, submitted_by: str) -> str:
-    """``logDappSubmission_`` (Code.js) with ``processed=true`` and blank attachment cols."""
-    headers = [
-        _s(h)
-        for h in (
-            sheets.get_values(HIT_LIST_SPREADSHEET_ID, f"{_q(DAPP_REMARKS_SHEET)}!A1:Z1") or [[]]
-        )[0]
-    ]
-    if not [h for h in headers if h]:
-        logger.warning("store_add: %s has no header row -- audit row skipped", DAPP_REMARKS_SHEET)
-        return ""
-    submission_id = str(uuid4())
-    submitted_at = _now()
-    col_map = {
-        "Submission ID": submission_id,
-        "Shop Name": shop_name or "",
-        "Status": store_status or "",
-        "Remarks": remarks or "",
-        "Submitted By": submitted_by or "",
-        "Submitted At": submitted_at,
-        "Processed": "Yes",
-        "Processed At": submitted_at,
-        "Update ID": "",
-        "Attachment Raw URL": "",
-        "Attachment GitHub URL": "",
-    }
-    row = [_text(col_map[h]) if h in col_map else "" for h in headers]
-    sheets.append_row_raw(
-        HIT_LIST_SPREADSHEET_ID,
-        f"{_q(DAPP_REMARKS_SHEET)}!A:{_col_letter(len(headers))}",
-        row,
-    )
-    return submission_id
-
-
 # --------------------------------------------------------------------------- plan
 
 
@@ -602,7 +540,7 @@ def _run(ctx: NativeContext, write: bool) -> Plan:
     state = _s(fields.get("state"))
     shop_type = _s(fields.get("shop_type"))
     store_status = _s(fields.get("status")) or "Research"
-    submitted_by = _submitted_by(ctx.text, ctx)
+    submitted_by = _submitted_by(ctx.text)
     referred_by = _s(fields.get("referred_by"))
     notes = _s(fields.get("notes"))
 
@@ -646,7 +584,15 @@ def _run(ctx: NativeContext, write: bool) -> Plan:
         return plan
 
     store_key = create_store_key(shop_name, address, city, state)
-    remarks = " -- ".join(
+    if not store_key:
+        # addNewStore: createStoreKey_ came back empty -> {success:false, error:...}; the
+        # scanner records ``result.error``.
+        message = "Missing required fields to determine uniqueness"
+        plan = Plan(outcome=ERROR, status=ERROR, error_message=message, notes=message)
+        audit(ERROR, shop_name=shop_name, error_message=message)
+        return plan
+    # buildHitListRemarks_ joins with an em dash.
+    remarks = " \u2014 ".join(
         p for p in (f"Referred by {referred_by}" if referred_by else "", notes) if p
     )
 
@@ -702,12 +648,14 @@ def _run(ctx: NativeContext, write: bool) -> Plan:
             submitted_by=submitted_by,
             store_key=store_key,
         )
-        sheets.append_row_raw(
+        response = sheets.append_row_raw(
             HIT_LIST_SPREADSHEET_ID,
             f"{_q(HIT_LIST_SHEET)}!A:{_col_letter(len(headers))}",
             row,
         )
-        row_num = _last_row_number()
+        landed = sheets.appended_rows(response)
+        row_num = landed[0] if landed else None
+    if row_num is not None:
         sheets.batch_update(
             HIT_LIST_SPREADSHEET_ID,
             [
@@ -725,7 +673,11 @@ def _run(ctx: NativeContext, write: bool) -> Plan:
                 }
             ],
         )
-        _log_dapp_submission(shop_name, store_status, remarks, submitted_by)
+    elif write:
+        logger.warning("store_add: append gave no row range -- AU/AV formulas not written")
+    if write:
+        # Code.js addNewStore -> logDappSubmission_(..., processed=true, '', '', '')
+        rfr.log_dapp_submission_(shop_name, store_status, remarks, submitted_by, True, "", "", "")
 
     message = f'Added new store "{shop_name}" to the Hit List row {row_num}.'
     plan = Plan(outcome=ADDED, status=ADDED, notes=message, hit_list_row=row_num)
@@ -736,7 +688,7 @@ def _run(ctx: NativeContext, write: bool) -> Plan:
         city=city,
         state=state,
         shop_type=shop_type,
-        hit_list_row=row_num if row_num is not None else "",
+        hit_list_row="",  # the scanner writes '' for an added store
         referred_by=referred_by,
         notes=notes,
     )
