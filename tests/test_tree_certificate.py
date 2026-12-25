@@ -22,6 +22,7 @@ from truesight_dao_client.server.native.base import NativeContext
 QR = "2024_20261027_17"
 TREE = "Edgar_20260908011156_177"
 PDF = b"%PDF-1.4 fake certificate"
+OLD_SHA = "a" * 40  # blob of the certificate already published
 
 
 def qr_rows(status="ASSIGNED_TO_TREE", guardian="Alina Aeby", qr=QR):
@@ -92,7 +93,9 @@ class GitHub:
         self.gets.append(url)
         if url.endswith(tc.MARK_PATH):
             return Resp(200, content=b"\x89PNG mark")
-        return Resp(200 if self.exists else 404)
+        if self.exists:
+            return Resp(200, {"sha": OLD_SHA}, content=b"{}")
+        return Resp(404)
 
     def put(self, url, headers=None, json=None, timeout=None):
         self.puts.append((url, json))
@@ -261,6 +264,48 @@ def test_an_existing_certificate_is_never_overwritten(world):
         "qr_code": QR,
         "path": f"certs/{QR}__cert.pdf",
     }
+    assert rendered == [] and gh.puts == []
+
+
+def test_a_reissue_replaces_the_existing_certificate_in_place(world):
+    s, gh, rendered = world
+    gh.exists = True
+    out = tc.issue_for_qr(QR, reissue=True)
+    assert out == {
+        "status": "reissued",
+        "qr_code": QR,
+        "path": f"certs/{QR}__cert.pdf",
+        "synced": True,
+    }
+    ((url, body),) = gh.puts
+    assert url.endswith(f"/contents/certs/{QR}__cert.pdf")  # same path: links keep working
+    assert body["sha"] == OLD_SHA  # replaces exactly the blob that was probed
+    assert "re-issued" in body["message"]
+    (cfg,) = rendered
+    assert cfg["awardee"] == "Alina Aeby"  # the NEW name, re-read from col AD
+    assert len(gh.posts) == 1  # provenance sync dispatched
+
+
+def test_a_reissue_with_no_certificate_yet_is_a_first_issue(world):
+    _, gh, _ = world
+    out = tc.issue_for_qr(QR, reissue=True)
+    assert out["status"] == "published"
+    ((_, body),) = gh.puts
+    assert "sha" not in body
+
+
+def test_a_reissue_conflict_is_a_failure_not_a_silent_keep(world):
+    _, gh, _ = world
+    gh.exists, gh.put_status = True, 409
+    out = tc.issue_for_qr(QR, reissue=True)
+    assert out["status"] == "failed" and "re-issue conflict" in out["reason"]
+
+
+def test_a_reissue_still_needs_a_linked_tree_and_a_name(world):
+    s, gh, rendered = world
+    gh.exists = True
+    s.tabs[tc.QR_TAB] = qr_rows(guardian="")
+    assert tc.issue_for_qr(QR, reissue=True)["status"] == "skipped"
     assert rendered == [] and gh.puts == []
 
 
@@ -448,7 +493,7 @@ def test_naming_the_guardian_issues_the_certificate(monkeypatch):
     update = qru.QrUpdate(qr_code=QR, guardian_name="Alina Aeby")
     plan = qru.Plan(qr_code=QR, outcome="updated", cells={"AD5": "Alina Aeby"})
     qru._issue_certificate(update, plan)
-    assert spy.calls == [(QR, {})]
+    assert spy.calls == [(QR, {"reissue": False})]  # a first naming never replaces
 
 
 @pytest.mark.parametrize(

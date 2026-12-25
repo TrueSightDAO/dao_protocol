@@ -276,6 +276,7 @@ class Plan:
     outcome: str = ""
     override_text_ignored: str = ""  # KAN-311: text signer, recorded but never trusted
     certificate: dict[str, object] = field(default_factory=dict)
+    guardian_renamed: bool = False  # a verified governor/admin replaced an existing name
 
 
 def _stripe_writes(update: QrUpdate) -> dict[str, object]:
@@ -345,6 +346,8 @@ def build_plan(update: QrUpdate, now: datetime, verified_signer: object = None) 
         if not decision.allowed:
             plan.refused.append(f"{label}: {decision.reason}")
             return
+        if label == "Tree Guardian Name" and decision.overridden:
+            plan.guardian_renamed = True
         put(col0, value)
 
     if update.override_signer:
@@ -511,12 +514,15 @@ def handle(ctx: NativeContext) -> Plan:
 def _issue_certificate(update: QrUpdate, plan: Plan) -> None:
     """A guardian name was just written: if the tree is already linked, this is the moment
     its certificate becomes issuable. tree_certificate re-reads col AD itself and skips a
-    QR that is not linked yet (the link event issues it then). Never raises."""
+    QR that is not linked yet (the link event issues it then). Never raises.
+
+    A governor/admin RENAME (KAN-311 override) re-issues an existing certificate with the
+    new name (Gary, 2026-12-25); any other write leaves an existing certificate alone."""
     if not update.guardian_name or plan.outcome != "updated":
         return
     if not any(v == update.guardian_name for v in plan.cells.values()):
         return  # the guarded write was refused
-    plan.certificate = tree_certificate.issue_for_qr(plan.qr_code)
+    plan.certificate = tree_certificate.issue_for_qr(plan.qr_code, reissue=plan.guardian_renamed)
     logger.info("qr_code_update: %s certificate %s", plan.qr_code, plan.certificate)
 
 
