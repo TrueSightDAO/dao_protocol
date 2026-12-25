@@ -54,7 +54,9 @@ Deliberate differences from Apps Script
   stay on Apps Script.
 * Like Apps Script there is NO authority check: this handler only collects requests into
   a reviewable surface, and the payload's ``origin_identity`` is the requester's own
-  typed claim about themselves. The verified signer is ``ctx.submitter``.
+  typed claim about themselves.
+* A message that only MENTIONS the tag (not on its first line) is refused at claim
+  time, so it never leaves a marker row.
 """
 
 from __future__ import annotations
@@ -106,9 +108,6 @@ D_STATUS = 3
 CLAIMED = "EDGAR CLAIMED"
 PENDING = "PENDING"
 REJECTED_MISSING_NAME = "REJECTED_MISSING_NAME"
-# Apps Script writes "error" for a row that raised; see the module docstring for why the
-# native port lets that raise instead.
-ERROR = "error"
 
 MISSING_NAME_MESSAGE = "No Display Name in the [PROGRAM REGISTRATION REQUEST] payload."
 SEPARATOR = "--------"
@@ -288,14 +287,15 @@ def registration_row(
 
 def claim(meta: IntakeMeta) -> None:
     """Append the ``Program Registrations`` row Apps Script dedupes on, before intake."""
+    if not is_program_registration_event(meta.text):
+        raise NotApplicable("first non-empty line is not the [PROGRAM REGISTRATION REQUEST] tag")
     update_id = _s(meta.update_id)
     if not update_id:
         raise NotApplicable("no update id to claim")
     if any(_s(_cell(r, D_UPDATE_ID)) == update_id for r in _rows()):
         raise NotApplicable(f"update id {update_id} is already on {PR_TAB}")
-    # TODO(KAN-318): the Telegram message id lives in Telegram Chat Logs col D, which the
-    # claim does not have yet; :func:`handle` fills it from ctx.intake when it carries it.
-    row = registration_row(update_id, "", Parsed(fields={}, display_name=""), CLAIMED, "", _now())
+    empty = Parsed(fields={}, display_name="")
+    row = registration_row(update_id, meta.message_id, empty, CLAIMED, "", _now())
     sheets.append_row_raw(TELEGRAM_SPREADSHEET_ID, f"{_q(PR_TAB)}!A:S", row)
 
 
@@ -336,19 +336,6 @@ def plan_for(parsed: Parsed) -> Plan:
     return Plan(status=PENDING)
 
 
-def submitter_label(ctx: NativeContext) -> str:
-    """The VERIFIED signer, for the log line only.
-
-    The payload's own ``origin_identity`` is the requester's typed claim about itself and
-    is never authority -- and, like Apps Script, this handler makes no authority decision
-    at all (the form is public self-serve; provisioning stays governor-gated downstream).
-    TODO(KAN-318): if the review surface ever carries verified provenance, ctx.submitter
-    is the trustworthy source, not origin_identity.
-    """
-    submitter = getattr(ctx, "submitter", None)
-    return _s(getattr(submitter, "email", None) or submitter)
-
-
 def handle(ctx: NativeContext) -> Plan:
     """File one program registration request on the governor review surface."""
     if not is_program_registration_event(ctx.text):
@@ -364,16 +351,9 @@ def handle(ctx: NativeContext) -> Plan:
     audit_row = _claimed_row(update_id)
     if audit_row is None:
         raise RuntimeError(f"program_registration: claimed row for {update_id} is gone")
-    # The message id is intake metadata (Telegram Chat Logs col D): taken from the intake
-    # row when it carries one, stored blank otherwise -- never guessed.
-    message_id = _s(getattr(ctx.intake, "message_id", ""))
+    message_id = _s(ctx.intake.message_id)
     plan = plan_for(parsed)
-    logger.info(
-        "program_registration: filing %s for update %s (verified submitter: %s)",
-        plan.status,
-        update_id,
-        submitter_label(ctx),
-    )
+    logger.info("program_registration: filing %s for update %s", plan.status, update_id)
     sheets.batch_update(
         TELEGRAM_SPREADSHEET_ID,
         [
@@ -396,12 +376,8 @@ def handle(ctx: NativeContext) -> Plan:
 
 
 def dedupe_key(text: str) -> str:
-    """A stable non-PII id for the shadow log: the signed Request Transaction ID.
-
-    TODO(KAN-318): confirm the form's payload always carries a ``Request Transaction
-    ID:`` line. Until then fall back to Origin Identity (base64 SPKI, non-PII and stable
-    per requester) so the shadow log still has a key instead of ''.
-    """
+    """A stable non-PII id for the shadow log: the signed Request Transaction ID,
+    else the requester's Origin Identity (a public key)."""
     match = re.search(r"Request Transaction ID:\s*(\S+)", text or "")
     if match:
         return match.group(1)
