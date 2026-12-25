@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""[KAN-318] [PLOT INVALIDATION EVENT] native port.
+r"""[KAN-318] [PLOT INVALIDATION EVENT] native port.
 
 Python port of ``processPlotInvalidationFromTelegramChatLogs`` in tokenomics
 ``google_app_scripts/1UrBgqLnnQc6PV4-gMIDh2SYwWu62wTdSrV30xk9q_eVr2UdoxdzXN38v/
@@ -18,8 +18,8 @@ What Apps Script does for one event
 2. ``extractPlotInvalidationInfo_`` (:53) label-grabs ``Plot ID`` / ``Reason`` /
    ``Retractor Email`` with a case-insensitive ``label:\s*([^\n]+)`` regex. A missing plot
    id or reason is a SILENT SKIP -- no tracking row is written.
-3. A SERVER-SIDE role gate (:142 ``piIsGovernorOrSentinel_``) decides: only a governor or
-   sentinel email may invalidate. The allowlist is auto-derived from ``dao_members.json``
+3. A role gate (:142 ``piIsGovernorOrSentinel_``) decides: only a governor or
+   sentinel email may invalidate (see the deliberate differences below). The allowlist is auto-derived from ``dao_members.json``
    in the treasury-cache repo (:111 ``piFetchGovernorSentinelEmails_``) and falls back to
    the static script property ``PI_GOVERNOR_SENTINEL_EMAILS``. If BOTH are unavailable it
    deliberately FAILS CLOSED (no one may invalidate). A refused submission still writes a
@@ -47,27 +47,29 @@ Deliberate differences from Apps Script
   plot cells, any new header cells and the tracking row go out in ONE ``batch_update``
   (atomic), so a plot can never be left half-invalidated.
 * Any string Sheets would read as a formula is written as text.
-* The static allowlist override is read from the env var
-  ``DAO_PROTOCOL_PLOT_INVALIDATION_ALLOWLIST`` -- a native process has no Apps Script
-  properties. TODO(KAN-318): keep it in sync with ``PI_GOVERNOR_SENTINEL_EMAILS`` if a
-  governor wants the two byte-identical.
-* A skipped event blanks its own bare claim row: the GAS writes no tracking row for it
-  either, so leaving a marker behind would only poison the dedupe set.
-* No ``LockService``: the runner holds the per-spreadsheet advisory lock, and the GAS lock
-  only existed to serialize the read-then-append dedupe.
+* **Role gate on the verified signer.** ``piIsGovernorOrSentinel_`` checks the typed
+  ``Retractor Email`` line against ``dao_members.json``, so anyone who types a
+  governor's email passes. Here only a VERIFIED governor or sentinel passes: the
+  submitter Edgar resolved from the signature, or the governor / sentinel flags the
+  route wrote on this submission's Telegram Chat Logs row (cols S / T). The typed
+  email is still what the tracking row and ``Invalidated By`` record, as in GAS.
+* An event Apps Script would skip (no Plot ID or Reason) is refused at claim time,
+  so no marker row is ever left in the dedupe set.
+* An empty ``Plot ID:`` line no longer swallows the next line as the plot id (the GAS
+  ``\s*`` crosses the newline; the live tab has a "- Boundary Type: approx" plot id).
+* The sunmint index-rebuild ping is ``farm_boundary.ping_plots_index_rebuild``.
+* No ``LockService``: Edgar hands over one submission, so there is no scan to serialise.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import requests
-
 from ..sheets import base as sheets
+from . import farm_boundary
 from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
 
 logger = logging.getLogger("dao_protocol.native.plot_invalidation")
@@ -116,20 +118,11 @@ INVALIDATED_BY_HEADER = "Invalidated By"
 INVALIDATED_REASON_HEADER = "Invalidated Reason"
 INVALIDATED_AT_HEADER = "Invalidated At"
 
-# Role gate (:111-:170).
-DAO_MEMBERS_URL = (
-    "https://raw.githubusercontent.com/TrueSightDAO/treasury-cache/main/dao_members.json"
-)
-DAO_MEMBERS_TIMEOUT_S = 20
-# Native stand-in for the PI_GOVERNOR_SENTINEL_EMAILS script property.
-ALLOWLIST_ENV = "DAO_PROTOCOL_PLOT_INVALIDATION_ALLOWLIST"
-GOVERNOR_SENTINEL_ROLES = ("governor", "sentinel")
-
-# pingPlotsIndexRebuild_ (:363): repository_dispatch to the sunmint repo.
-GITHUB_PAT_ENV = "DAO_PROTOCOL_GITHUB_PAT"
-REBUILD_REPO = "TrueSightDAO/sunmint"
-REBUILD_EVENT = "plots-index-rebuild"
-GITHUB_TIMEOUT_S = 20
+# Telegram Chat Logs columns the route fills from the VERIFIED signature (KAN-311).
+CHAT_LOGS_TAB = "Telegram Chat Logs"
+CL_MESSAGE_ID = 3  # D
+CL_GOVERNOR = 18  # S governor_authority: YES for a verified governor / trusted agent
+CL_SENTINEL = 19  # T is_sentinel: TRUE for a verified sentinel
 
 
 def _q(tab: str) -> str:
@@ -188,7 +181,8 @@ _SIG_RE = re.compile(r"My Digital Signature:\s*([^\n]+)", re.IGNORECASE)
 
 def _grab(message: str, label: str) -> str:
     """``grab()`` in extractPlotInvalidationInfo_ (:57)."""
-    m = re.search(label + r":\s*([^\n]+)", message, re.IGNORECASE)
+    # [^\S\n]* not \s*: an EMPTY field must not swallow the next line as its value.
+    m = re.search(label + r":[^\S\n]*([^\n]+)", message, re.IGNORECASE)
     return _s(m.group(1)) if m else ""
 
 
@@ -207,70 +201,31 @@ def parse(text: str) -> Parsed:
 # --------------------------------------------------------------------------- role gate
 
 
-def _roles_of(entry: dict) -> set:
-    """Roles carried by a dao_members.json contributor entry.
-
-    TODO(KAN-318): the GAS filter lines that read the role field are not reproduced
-    verbatim here -- verify the exact key against process_plot_invalidation.gs :120-:135
-    (this reads roles / role, plus the is_governor / is_sentinel booleans).
-    """
-    raw: list = []
-    for key in ("roles", "role"):
-        value = entry.get(key)
-        if isinstance(value, list):
-            raw.extend(value)
-        elif value:
-            raw.append(value)
-    return {_s(v).lower() for v in raw if _s(v)}
-
-
-def governor_sentinel_emails() -> list:
-    """``piFetchGovernorSentinelEmails_`` (:111). [] on any failure."""
-    try:
-        resp = requests.get(DAO_MEMBERS_URL, timeout=DAO_MEMBERS_TIMEOUT_S)
-        if resp.status_code != 200:
-            logger.warning(
-                "plot_invalidation: dao_members fetch HTTP %s - falling back", resp.status_code
-            )
-            return []
-        payload = resp.json()
-    except Exception:  # noqa: BLE001 - the GAS logs and falls back
-        logger.warning("plot_invalidation: dao_members fetch error - falling back", exc_info=True)
+def _chat_row(message_id: str) -> list:
+    """The Telegram Chat Logs row of this submission (by col D message id), or []."""
+    if not message_id:
         return []
-    out: list = []
-    contribs = payload.get("contributors") if isinstance(payload, dict) else None
-    for entry in contribs if isinstance(contribs, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        roles = _roles_of(entry)
-        if not (
-            roles.intersection(GOVERNOR_SENTINEL_ROLES)
-            or entry.get("is_governor")
-            or entry.get("is_sentinel")
-        ):
-            continue
-        email = _s(entry.get("email")).lower()
-        if email:
-            out.append(email)
-    return out
+    rows = sheets.get_values(SHEET_ID, f"{_q(CHAT_LOGS_TAB)}!A:T") or []
+    for row in reversed(rows):
+        if _s(_cell(row, CL_MESSAGE_ID)) == message_id:
+            return row
+    return []
 
 
-def is_governor_or_sentinel(email: str) -> bool:
-    """``piIsGovernorOrSentinel_`` (:142). Fails CLOSED when both sources are unavailable."""
-    if not email:
-        return False
-    needle = _s(email).lower()
-    live = governor_sentinel_emails()
-    if live:
-        return needle in live
-    raw = _s(os.environ.get(ALLOWLIST_ENV))
-    if not raw:
-        logger.warning(
-            "plot_invalidation: allowlist unavailable (fetch failed + %s unset) - failing closed",
-            ALLOWLIST_ENV,
-        )
-        return False
-    return needle in {_s(part).lower() for part in raw.split(",") if _s(part)}
+def authorized(ctx: NativeContext) -> bool:
+    """Governor or sentinel, judged on the VERIFIED signer, never the typed email.
+
+    ``piIsGovernorOrSentinel_`` checks the ``Retractor Email`` line, which anyone can
+    type. Here the gate is the verified signer: ``ctx.submitter.is_governor``, or the
+    governor / sentinel flags the route wrote on this submission's chat log row.
+    """
+    if ctx.submitter is not None and ctx.submitter.is_governor:
+        return True
+    row = _chat_row(_s(ctx.intake.message_id) if ctx.intake else "")
+    return (
+        _s(_cell(row, CL_GOVERNOR)).upper() == "YES"
+        or _s(_cell(row, CL_SENTINEL)).upper() == "TRUE"
+    )
 
 
 # --------------------------------------------------------------------------- plots tab
@@ -426,6 +381,9 @@ def claim(meta: IntakeMeta) -> None:
     message_id = _s(meta.message_id)
     if not message_id:
         raise NotApplicable("no message id to claim")
+    parsed = parse(meta.text)
+    if not parsed.plot_id or not parsed.reason:
+        raise NotApplicable("missing Plot ID / Reason (Apps Script skips it too)")
     if any(_s(_cell(r, D_MESSAGE_ID)) == message_id for r in _tracking_rows()):
         raise NotApplicable(f"message id {message_id} is already on {TRACKING_TAB}")
     row = [""] * TRACKING_WIDTH
@@ -482,7 +440,7 @@ def handle(ctx: NativeContext) -> dict:
         # The GAS skips this silently and writes NO tracking row.
         logger.info("plot_invalidation: skipping (missing Plot ID / Reason)")
     else:
-        if is_governor_or_sentinel(parsed.retractor_email):
+        if authorized(ctx):
             status = PROCESSED
         else:
             status = REJECTED_ROLE
@@ -557,46 +515,13 @@ def handle(ctx: NativeContext) -> dict:
     sheets.batch_update(SHEET_ID, writes)
     if invalidated:
         # The GAS pings the plots-index rebuild only when a plot really flipped.
-        ping_plots_index_rebuild()
+        farm_boundary.ping_plots_index_rebuild()
     logger.info("plot_invalidation: %s plot=%s msg_id=%s", status, parsed.plot_id, message_id)
     return result
 
 
-def ping_plots_index_rebuild() -> bool:
-    """``pingPlotsIndexRebuild_`` (:363, process_farm_boundary_evidence.gs).
-
-    Once Edgar handles the event the Apps Script never runs, so this dispatch has to live
-    here or plots/index.geojson would keep listing a plot that is now invalid.
-    """
-    token = (os.environ.get(GITHUB_PAT_ENV) or "").strip()
-    if not token:
-        logger.info("plot_invalidation: ping skipped -- %s not set", GITHUB_PAT_ENV)
-        return False
-    try:
-        resp = requests.post(
-            f"https://api.github.com/repos/{REBUILD_REPO}/dispatches",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "truesight-autopilot",
-            },
-            json={"event_type": REBUILD_EVENT},
-            timeout=GITHUB_TIMEOUT_S,
-        )
-    except Exception:  # noqa: BLE001 - Apps Script logs and returns false
-        logger.warning("plot_invalidation: plots-index-rebuild ping failed", exc_info=True)
-        return False
-    logger.info("plot_invalidation: ping plots-index-rebuild -> %s", resp.status_code)
-    return resp.status_code in (202, 204)
-
-
 def dedupe_key(text: str) -> str:
-    """A stable non-PII id for the shadow log: the Plot ID this submission targets.
-
-    TODO(KAN-318): the GAS dedupes on the intake row's Telegram Message ID (col D), which
-    Edgar generates and which therefore never appears in the text -- parity can only join a
-    shadowed plan to the Apps Script tracking row on the Plot ID.
-    """
+    """A stable non-PII id for the shadow log: the Plot ID this submission targets."""
     return parse(text).plot_id
 
 
