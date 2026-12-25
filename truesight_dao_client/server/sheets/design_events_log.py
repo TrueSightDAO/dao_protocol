@@ -12,6 +12,7 @@ Row-level dedup:
 
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime, timezone
 
@@ -44,6 +45,26 @@ def _now() -> str:
 def _key() -> str:
     from ..config import get_settings
     return get_settings().google_sa_json
+
+
+def _extract_field(raw_text: str, label: str) -> str:
+    """Value of one ``- <label>:`` line in the submission header (KAN-319)."""
+    norm = re.sub(r"\r\n?", "\n", raw_text or "")
+    header = norm.split("\n--------", 1)[0]
+    m = re.search(rf"(?im)^-\s*{re.escape(label)}:\s*(.+)$", header)
+    return m.group(1).strip() if m else ""
+
+
+def order_dedupe_id(order_id: str, raw_text: str) -> str:
+    """KAN-319: the effective order dedupe id.
+
+    An order event carries NO ``Order ID``, so ``log_order`` deduped on
+    ``(email, '')`` and a customer's 2nd order was dropped as a duplicate.
+    Fall back to the event ``Timestamp``; '' only when neither is present.
+    """
+    if (order_id or "").strip():
+        return order_id.strip()
+    return _extract_field(raw_text, "Timestamp")
 
 
 def _find_existing(event_type: str, email: str, design_id: str = "", order_id: str = "") -> bool:
@@ -104,6 +125,7 @@ def log_upload(email: str, design_id: str, filename: str, raw_text: str,
 
 def log_order(email: str, design_id: str, order_id: str, quantity: str, raw_text: str,
               signature_verification: str = "success") -> bool:
+    order_id = order_dedupe_id(order_id, raw_text)  # KAN-319
     if _find_existing("DESIGN ORDER EVENT", email, order_id=order_id):
         return False
     try:
@@ -112,7 +134,7 @@ def log_order(email: str, design_id: str, order_id: str, quantity: str, raw_text
             "DESIGN ORDER EVENT",      # B
             (email or "").lower().strip(),  # C
             (design_id or "").strip(), # D
-            (order_id or "").strip(),  # E
+            order_id,                  # E (KAN-319 effective dedupe id)
             f"qty={quantity}",         # F
             "Pending",                 # G
             _now(),                    # H
