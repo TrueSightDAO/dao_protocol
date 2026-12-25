@@ -30,3 +30,14 @@ redis>=5,!=6.0.0
 #   safe but silently useless.
 Pillow>=10.0.0
 pytesseract>=0.3.10
+
+# Tree certificates (truesight_dao_client/server/certificates): the vendored canonical
+# renderer. Only exercised when DAO_PROTOCOL_TREE_CERTS=on. It ALSO needs OS packages that
+# cannot come from this file:
+#   sudo apt-get install -y libzbar0 fonts-dejavu-extra fonts-urw-base35
+# (pyzbar's shared library; DejaVuSerif-Italic; the Z003 signature font). Without them the
+# renderer exits non-zero and the certificate is reported "failed" -- the link still lands.
+numpy>=1.24
+opencv-python-headless>=4.8
+pyzbar>=0.1.9
+PyMuPDF>=1.23
