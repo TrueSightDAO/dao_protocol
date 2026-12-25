@@ -33,6 +33,7 @@ from . import contributor_add  # noqa: E402,F401  KAN-314
 from . import donation_mint  # noqa: E402,F401  KAN-313
 from . import batch_qr  # noqa: F401  # KAN-316 [BATCH QR CODE REQUEST]
 from . import farm_boundary  # noqa: E402,F401  KAN-318 [FARM BOUNDARY EVIDENCE EVENT]
+from . import store_add  # noqa: F401  # KAN-317 [STORE ADD EVENT]
 
 __all__ = [
     "REGISTRY",
