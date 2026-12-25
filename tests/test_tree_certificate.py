@@ -100,7 +100,7 @@ class GitHub:
         return Resp(self.put_status, {"content": {"sha": sha}})
 
     def post(self, url, headers=None, json=None, timeout=None):
-        self.posts.append(url)
+        self.posts.append((url, json))
         return Resp(self.dispatch)
 
 
@@ -180,9 +180,12 @@ def test_publishes_the_institutional_certificate_and_dispatches_the_sync(world):
     assert url.endswith(f"/repos/TrueSightDAO/lineage-assets/contents/certs/{QR}__cert.pdf")
     assert base64.b64decode(body["content"]) == PDF and body["branch"] == "main"
     assert "sha" not in body  # create only, never an overwrite
+    # repository_dispatch, not workflow_dispatch: Edgar's PAT has Contents: write only.
     assert gh.posts == [
-        "https://api.github.com/repos/TrueSightDAO/lineage-assets/actions/workflows/"
-        "sync-lineage-assets.yml/dispatches"
+        (
+            "https://api.github.com/repos/TrueSightDAO/lineage-assets/dispatches",
+            {"event_type": "sync-lineage-assets"},
+        )
     ]
     (cfg,) = rendered
     assert cfg["awardee"] == "Alina Aeby"  # read from col AD, never passed in

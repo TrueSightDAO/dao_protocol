@@ -15,8 +15,11 @@ which, per sops/SUNMINT_CERTIFICATE_ISSUE_SOP.md:
    (the section 4 gate);
 4. uploads ``lineage-assets/certs/<qr_id>__cert.pdf`` through the Contents API and
    verifies the blob SHA GitHub stored (never a raw-CDN read: SOP section 8);
-5. dispatches lineage-assets' ``sync-lineage-assets.yml`` so ``qrs/`` and the My Trees
+5. sends lineage-assets a ``repository_dispatch`` (type ``sync-lineage-assets``) that runs
+   ``sync-lineage-assets.yml``, so ``qrs/`` (the provenance page) and the My Trees
    ``trees/`` cache pick the link up now rather than at the next (often late) cron.
+   repository_dispatch needs only Contents: write on DAO_PROTOCOL_GITHUB_PAT; the
+   workflow_dispatch API needs Actions: write, which that PAT lacks (HTTP 403).
 
 My Trees and truesight.me/qr show the download link by probing exactly that path, so
 the upload IS the reference -- no manifest field to write.
@@ -72,7 +75,7 @@ T_LAT, T_LON, T_STATUS, T_SPECIES = 10, 11, 12, 13
 T_PLANTING_TIME, T_LINKED_QR = 16, 17
 
 ASSETS_REPO = "TrueSightDAO/lineage-assets"
-SYNC_WORKFLOW = "sync-lineage-assets.yml"
+SYNC_EVENT = "sync-lineage-assets"  # repository_dispatch type sync-lineage-assets.yml listens for
 MARK_REPO = "TrueSightDAO/signature_assets"
 MARK_PATH = "sophia_truesight/sophia_truesight_signature_mark.png"
 VARIANT = "institutional"
@@ -296,9 +299,9 @@ def dispatch_sync() -> bool:
     """Run lineage-assets' sync now so qrs/ and the My Trees cache carry the link."""
     try:
         r = requests.post(
-            f"{API}/repos/{ASSETS_REPO}/actions/workflows/{SYNC_WORKFLOW}/dispatches",
+            f"{API}/repos/{ASSETS_REPO}/dispatches",
             headers=_headers(),
-            json={"ref": "main"},
+            json={"event_type": SYNC_EVENT},
             timeout=30,
         )
     except requests.RequestException as exc:
