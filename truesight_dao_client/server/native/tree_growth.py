@@ -51,33 +51,24 @@ Deliberate differences from Apps Script
   never a typed name or email from the event body. See :func:`is_operator`.
 * ``_grab`` uses ``:[ \t]*`` rather than the GAS ``:\s*``, so an empty label cannot
   swallow the following line (the farm_boundary precedent).
-* ``mirrorPhotoToGithub_`` (:171) is ported as :func:`mirror_photo_to_github`, but --
-  exactly as in the GAS cron path -- nothing here calls it: v1 receives photos already
-  mirrored by the dapp and the tracking row records the URLs as given.
 * A skipped event blanks its own bare claim row: the GAS writes no tracking row for a
   skip either, so leaving a marker behind would only poison the dedupe set.
 
-TODO(KAN-318) -- not settleable from the GAS alone
-=================================================
-* The GAS file header says a per-tree JSON measurement history is written; the cron
-  body never writes one (only the tracking append at :342). Parity kept -- follow up.
-* ``SHEET_ID`` is assumed to be the workbook the GAS reaches through
-  ``SOURCE_SHEET_URL`` (it opens the tracking tab and ``SunMint Tree Planting`` that
-  way). farm_boundary documents this same id for the same workbook.
-* The exact ``NativeContext.submitter`` shape is unverified here; it is read
-  defensively in :func:`submitter_email` and only ever recorded for audit.
+Follow-ups (parity kept)
+=======================
+* The GAS file header mentions a per-tree JSON measurement history and a photo mirror
+  (``mirrorPhotoToGithub_``); the cron body calls neither, so neither is ported here.
+* An event Apps Script would skip for a missing Tree ID or DBH is refused at claim
+  time, so it never leaves a marker row.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-
-import requests
 
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
@@ -88,9 +79,7 @@ FLOW = "tree_growth"
 TAG = "[TREE GROWTH MONITORING EVENT]"
 GAS_ACTION = "processTreeGrowthMonitoringFromTelegramChatLogs"
 
-# TODO(KAN-318): confirm this is SOURCE_SHEET_URL's workbook. The GAS opens both the
-# tracking tab (:283) and "SunMint Tree Planting" (:232) through SOURCE_SHEET_URL, and
-# farm_boundary documents this same id for the same workbook.
+# The workbook SOURCE_SHEET_URL opens (Telegram Chat Logs), as in farm_boundary.
 SHEET_ID = "1qbZZhf-_7xzmDTriaJVWj6OZshyQsFkdsAV8-pyzASQ"
 TRACKING_TAB = "Tree Growth Measurements"
 SUNMINT_TAB = "SunMint Tree Planting"
@@ -141,16 +130,6 @@ CHAT_MSGID_COL = 3  # col D -- Telegram Message ID
 CHAT_GOVERNOR_COL = 18  # col S -- governor YES
 CHAT_SENTINEL_COL = 19  # col T -- sentinel TRUE
 
-# TGM_GITHUB_* (:61-65) -- TrueSightDAO/sunmint is an api-only blob store.
-GITHUB_REPO = "TrueSightDAO/sunmint"
-GITHUB_BRANCH = "main"
-GITHUB_IMAGES_BASE = "images/growth/"
-GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}/contents/"
-# The GAS reads its PAT from the script property TGM_GITHUB_TOKEN; on the box the same
-# sunmint Contents-API token is DAO_PROTOCOL_GITHUB_PAT (farm_boundary precedent).
-GITHUB_PAT_ENV = "DAO_PROTOCOL_GITHUB_PAT"
-GITHUB_TIMEOUT_S = 20
-
 
 def _q(tab: str) -> str:
     return sheets.quoted_prefix(tab)
@@ -164,9 +143,16 @@ def _s(value: object) -> str:
     return str(value if value is not None else "").strip()
 
 
+_NUMBER_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+
+
 def _text(value: object) -> object:
-    """A string Sheets would read as a formula is written as text."""
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+    """A string Sheets would read as a formula is written as text.
+
+    A plain number (a negative latitude, say) is left alone, so it lands as the number
+    the GAS ``appendRow`` writes, never as apostrophe-prefixed text.
+    """
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@") and not _NUMBER_RE.match(value):
         return "'" + value
     return value
 
@@ -267,10 +253,6 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 
 # --------------------------------------------------------------------------- SunMint tree
 
-# Defined in the GAS (:53); the cron body takes Species from the submission body, so this
-# is carried only to keep the column map complete (TODO KAN-318: check the webhook half).
-SUNMINT_SPECIES_COL = 13  # col N
-
 
 @dataclass(frozen=True)
 class TreeRef:
@@ -310,23 +292,6 @@ def find_tree(tree_id: str, rows: list) -> TreeRef | None:
 # --------------------------------------------------------------------------- authority
 
 
-def submitter_email(ctx: NativeContext) -> str:
-    """The VERIFIED submitter identity Edgar authenticated -- never a typed email.
-
-    TODO(KAN-318): confirm the exact ``NativeContext.submitter`` shape; the access is
-    defensive so an absent/renamed attribute degrades to "" rather than raising. Recorded
-    on the plan for audit only.
-    """
-    submitter = getattr(ctx, "submitter", None)
-    if submitter is None:
-        return ""
-    if isinstance(submitter, str):
-        return submitter.strip()
-    if isinstance(submitter, dict):
-        return _s(submitter.get("email") or submitter.get("name") or "")
-    return _s(getattr(submitter, "email", "") or getattr(submitter, "name", ""))
-
-
 def chat_log_authority(message_id: str) -> tuple:
     """(governor, sentinel) flags for this message id, from Telegram Chat Logs S / T."""
     wanted = _s(message_id)
@@ -343,19 +308,17 @@ def chat_log_authority(message_id: str) -> tuple:
     return False, False
 
 
-def is_operator(message_id: str) -> bool:
+def is_operator(ctx: NativeContext) -> bool:
     """``tgmIsOperator_`` (:256) -- governor/sentinel, exempt from the proximity gate.
 
-    The GAS asked ``isGovernorByName_``/``isSentinelByName_`` with the contributor name it
-    had resolved from the body's signature blob. That is a NAME lookup over text the
-    submitter controls, so it is not an authority check here: the flags come from the
-    Telegram Chat Logs row (col S governor YES / col T sentinel TRUE) for this message
-    id, which the intake writes.
-
-    TODO(KAN-318): also accept a VERIFIED ``ctx.submitter`` once the native equivalent of
-    the governor/sentinel registry exists (tree_planting_link owns it today). Until then
-    the chat-log flags are the only source -- a typed name or email is never accepted.
+    The GAS asks ``isGovernorByName_``/``isSentinelByName_`` with a name resolved from
+    the body's signature text. Here only a VERIFIED signer counts: ``ctx.submitter``
+    as a governor, or the col S (governor YES) / col T (sentinel TRUE) flags the route
+    wrote on this submission's Telegram Chat Logs row.
     """
+    if ctx.submitter is not None and ctx.submitter.is_governor:
+        return True
+    message_id = _s(ctx.intake.message_id) if ctx.intake is not None else ""
     governor, sentinel = chat_log_authority(message_id)
     return governor or sentinel
 
@@ -372,18 +335,16 @@ class Plan:
     distance_km: float | None = None
     tree_status: str = ""
     tree_row: int | None = None
-    submitter: str = ""
     tracking: list = field(default_factory=list)
 
 
-def plan_for(parsed: Parsed, tree: TreeRef | None, operator: bool, submitter: str = "") -> Plan:
+def plan_for(parsed: Parsed, tree: TreeRef | None, operator: bool) -> Plan:
     """The GAS gates in order (:309 INVALID tree, :316 200 m proximity)."""
     base = Plan(
         tree_id=parsed.tree_id,
         operator=operator,
         tree_status=tree.status if tree else "",
         tree_row=tree.row if tree else None,
-        submitter=submitter,
     )
     if not parsed.tree_id or not parsed.dbh:
         base.outcome = SKIPPED
@@ -478,6 +439,9 @@ def claim(meta: IntakeMeta) -> None:
     message_id = _s(meta.message_id)
     if not message_id:
         raise NotApplicable("no message id to claim")
+    parsed = parse(meta.text)
+    if not parsed.tree_id or not parsed.dbh:
+        raise NotApplicable("missing Tree ID / DBH (Apps Script skips it too)")
     if any(_s(_cell(r, D_MESSAGE_ID)) == message_id for r in _tracking_rows()):
         raise NotApplicable(f"message id {message_id} is already on {TRACKING_TAB}")
     row = [""] * TRACKING_WIDTH
@@ -524,9 +488,9 @@ def handle(ctx: NativeContext) -> Plan:
     parsed = parse(ctx.text)
     message_id = _s(ctx.intake.message_id) if ctx.intake is not None else ""
     contributor_name = _s(ctx.intake.contributor_name) if ctx.intake is not None else ""
-    operator = is_operator(message_id) if message_id else False
+    operator = is_operator(ctx)
     tree = find_tree(parsed.tree_id, read_sunmint_trees())
-    plan = plan_for(parsed, tree, operator, submitter_email(ctx))
+    plan = plan_for(parsed, tree, operator)
     if ctx.dry_run:
         return plan
     if ctx.intake is None:
@@ -568,35 +532,6 @@ def handle(ctx: NativeContext) -> Plan:
         operator,
     )
     return plan
-
-
-# --------------------------------------------------------------------------- photo mirror
-
-
-def mirror_photo_to_github(base64_data: str, file_name: str, commit_message: str) -> str:
-    """``mirrorPhotoToGithub_`` (:171) -- PUT into TrueSightDAO/sunmint images/growth/.
-
-    NOT called by the cron path this module ports: the dapp mirrors the photos and the
-    event body carries the resulting URLs (see the module docstring). Kept for the
-    webhook half, which submits base64 blobs.
-    """
-    token = (os.environ.get(GITHUB_PAT_ENV) or "").strip()
-    if not token:
-        raise RuntimeError(f"{GITHUB_PAT_ENV} not set")
-    path = GITHUB_IMAGES_BASE + file_name
-    resp = requests.put(
-        GITHUB_API + path,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "truesight-autopilot",
-        },
-        json={"message": commit_message, "content": base64_data, "branch": GITHUB_BRANCH},
-        timeout=GITHUB_TIMEOUT_S,
-    )
-    if resp.status_code < 200 or resp.status_code >= 300:
-        raise RuntimeError(f"GitHub mirror failed ({resp.status_code}): {resp.text}")
-    return f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/{path}"
 
 
 def dedupe_key(text: str) -> str:
