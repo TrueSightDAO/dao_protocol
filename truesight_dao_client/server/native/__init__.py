@@ -37,6 +37,7 @@ from . import farm_boundary  # noqa: E402,F401  KAN-318 [FARM BOUNDARY EVIDENCE 
 from . import store_add  # noqa: F401  # KAN-317 [STORE ADD EVENT]
 from . import partner_add  # noqa: F401  # KAN-317 [PARTNER ADD EVENT]
 from . import design_events  # noqa: E402,F401  KAN-319 [DESIGN UPLOAD/ORDER EVENT]
+from . import media_retraction  # noqa: F401
 
 __all__ = [
     "REGISTRY",
