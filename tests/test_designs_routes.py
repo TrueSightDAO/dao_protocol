@@ -552,7 +552,7 @@ def test_generate_failures_release_the_reservation(gen, resp, msg):
 
 
 def test_generate_unexpected_error_releases(gen, monkeypatch):
-    def boom(prompt, key):
+    def boom(prompt, key, base=None):
         raise RuntimeError("x")
 
     monkeypatch.setattr(designs_module, "_generate", boom)
@@ -563,3 +563,65 @@ def test_generate_unexpected_error_releases(gen, monkeypatch):
 def test_release_never_raises(gen):
     gen["redis"] = ConnectionError("down")
     designs_module._release(["a", "b"])  # logs, does not raise
+
+
+# ---- generate: edit mode ("Adjust this background") ----
+
+import hashlib as _hl  # noqa: E402
+
+
+def _edit_post(base_bytes, signed_sha=None, change="make the leaves darker", send=True):
+    sha = signed_sha if signed_sha is not None else _hl.sha256(base_bytes).hexdigest()
+    text = _gen_text(prompt=change).replace(
+        "\n--------", f"\n- Base Image SHA256: {sha}\n--------", 1
+    )
+    files = {"base": ("bg.png", base_bytes, "image/png")} if send else None
+    return client.post("/dao/designs/generate", data={"text": text}, files=files)
+
+
+def test_edit_sends_the_image_then_the_keep_everything_instruction(gen):
+    base = _png(600, 1200)
+    r = _edit_post(base)
+    assert r.status_code == 200 and r.json()["remaining_today"] == 19
+    parts = gen["calls"][0][2]["contents"][0]["parts"]
+    assert parts[0]["inlineData"]["mimeType"] == "image/png"
+    sent = _Image.open(_io.BytesIO(_b64.b64decode(parts[0]["inlineData"]["data"])))
+    assert sent.size == (768, 1344)
+    assert parts[1]["text"].startswith(
+        "Edit this chocolate bar label artwork: make the leaves darker."
+    )
+    assert "Keep everything else the same" in parts[1]["text"] and "no text" in parts[1]["text"]
+
+
+def test_pad_round_trip_does_not_drift():
+    # A label with a red left column and blue right column survives pad -> crop.
+    left = _Image.new("RGB", (600, 1200), (0, 255, 0))
+    left.paste(_Image.new("RGB", (30, 1200), (255, 0, 0)), (0, 0))
+    left.paste(_Image.new("RGB", (30, 1200), (0, 0, 255)), (570, 0))
+    buf = _io.BytesIO()
+    left.save(buf, format="PNG")
+    padded = designs_module._pad_to_9x16(buf.getvalue())
+    back = _Image.open(_io.BytesIO(designs_module._to_label_png(padded)))
+    assert back.size == (600, 1200)
+    r, g, b = back.getpixel((5, 600))
+    assert r > 200 and g < 60  # left edge still red, not cropped away
+    r, g, b = back.getpixel((594, 600))
+    assert b > 200 and g < 60  # right edge still blue
+
+
+def test_edit_refusals(gen):
+    base = _png(600, 1200)
+    assert "missing" in _edit_post(base, send=False).json()["error"]
+    assert "does not match" in _edit_post(base, signed_sha="0" * 64).json()["error"]
+    junk = b"not an image at all"
+    assert "not an image" in _edit_post(junk).json()["error"]
+    big = b"\x89PNG" + b"0" * (6 * 1024 * 1024)
+    assert "too large" in _edit_post(big).json()["error"]
+    assert gen["calls"] == [] and all(v == 0 for v in gen["redis"].v.values())
+
+
+def test_generate_malformed_form_is_rejected(gen):
+    r = client.post(
+        "/dao/designs/generate", content=b"x", headers={"content-type": "multipart/form-data"}
+    )
+    assert r.status_code == 400 and gen["calls"] == []
