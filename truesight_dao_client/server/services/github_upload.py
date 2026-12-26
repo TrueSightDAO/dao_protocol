@@ -75,9 +75,7 @@ def _event_type(text: str) -> str:
     return "file"
 
 
-def upload_if_referenced(
-    text: str, file_bytes: bytes | None, filename: str | None = None
-) -> bool:
+def upload_if_referenced(text: str, file_bytes: bytes | None, filename: str | None = None) -> bool:
     pat = get_settings().github_pat
     if not pat or not file_bytes:
         return False
@@ -116,9 +114,7 @@ def upload_all_if_referenced(text: str, files: list[tuple[str | None, bytes]]) -
         # hard mismatch (the client-side CLI already refuses it) -- fail the batch
         # rather than mis-file the extra bytes onto an earlier URL.
         if idx >= len(matches):
-            logger.warning(
-                "no destination URL for attachment #%d (%s)", idx + 1, filename
-            )
+            logger.warning("no destination URL for attachment #%d (%s)", idx + 1, filename)
             ok = False
             continue
         m = matches[idx]
@@ -242,9 +238,7 @@ def _put_file(
         return False
 
 
-def write_design_json(
-    owner: str, repo: str, branch: str, path: str, content: dict
-) -> bool:
+def write_design_json(owner: str, repo: str, branch: str, path: str, content: dict) -> bool:
     pat = get_settings().github_pat
     if not pat:
         return False
@@ -364,3 +358,64 @@ def get_raw_file(owner: str, repo: str, path: str) -> bytes | None:
     except requests.RequestException as exc:
         logger.warning("get_raw_file failed: %s", exc)
         return None
+
+
+# --- KAN-332: read-modify-write of one small JSON file (the public gallery index) ---
+
+
+class GitHubUnavailable(Exception):
+    """GitHub could not be read or written; callers fail closed."""
+
+
+def get_file_with_sha(owner: str, repo: str, path: str) -> tuple[bytes | None, str | None]:
+    """``(content, sha)`` of an existing file, ``(None, None)`` when it does not exist.
+
+    Any other outcome raises GitHubUnavailable, so a caller never mistakes an outage
+    for an empty file and overwrites real data.
+    """
+    pat = get_settings().github_pat
+    if not pat:
+        raise GitHubUnavailable("no GitHub token configured")
+    api = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
+    headers = {"Authorization": f"token {pat}", "Accept": "application/vnd.github+json"}
+    try:
+        resp = requests.get(api, headers=headers, timeout=30)
+    except requests.RequestException as exc:
+        raise GitHubUnavailable(type(exc).__name__) from exc
+    if resp.status_code == 404:
+        return None, None
+    if resp.status_code != 200:
+        raise GitHubUnavailable(f"GET {resp.status_code}")
+    body = resp.json()
+    return base64.b64decode(body.get("content") or ""), body.get("sha")
+
+
+def put_file_with_sha(
+    owner: str, repo: str, branch: str, path: str, data: bytes, sha: str | None, message: str
+) -> bool:
+    """Create (``sha`` None) or replace (``sha`` = the version read) one file.
+
+    Returns False when someone else wrote it first (409, or 422 about the sha): the
+    caller re-reads and retries. Other failures raise GitHubUnavailable.
+    """
+    pat = get_settings().github_pat
+    if not pat:
+        raise GitHubUnavailable("no GitHub token configured")
+    api = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
+    headers = {"Authorization": f"token {pat}", "Accept": "application/vnd.github+json"}
+    payload = {
+        "message": message,
+        "content": base64.b64encode(data).decode("ascii"),
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+    try:
+        resp = requests.put(api, headers=headers, timeout=60, json=payload)
+    except requests.RequestException as exc:
+        raise GitHubUnavailable(type(exc).__name__) from exc
+    if resp.status_code in (200, 201):
+        return True
+    if resp.status_code == 409 or (resp.status_code == 422 and "sha" in _body(resp).lower()):
+        return False
+    raise GitHubUnavailable(f"PUT {resp.status_code}")
