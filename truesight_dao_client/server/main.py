@@ -27,6 +27,7 @@ from .routes import (
     asset_verify,
     dao_forms,
     dao,
+    design_gallery,
     designs,
     events_catalog,
     health,
@@ -138,6 +139,7 @@ def create_app() -> FastAPI:
     app.include_router(dao_forms.router, tags=["dao_forms"])
     app.include_router(dao.router, tags=["dao"])
     app.include_router(designs.router, tags=["designs"])
+    app.include_router(design_gallery.router, tags=["designs"])
     app.include_router(qr_code_check.router, tags=["qr_code_check"])
     app.include_router(shop_checkout.router, tags=["shop_checkout"])
     app.include_router(qr_code_check.router, prefix="/agroverse", tags=["qr_code_check"])

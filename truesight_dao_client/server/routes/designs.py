@@ -212,6 +212,9 @@ def _load_designs(eh: str, secret: str) -> list[dict]:
     entries = github_upload.list_design_directory(_DESIGNS_OWNER, _DESIGNS_REPO, f"designs/{eh}")
     designs: list[dict] = []
     entries = entries if isinstance(entries, list) else []
+    from .design_gallery import publications_for  # noqa: PLC0415 -- avoids an import cycle
+
+    publications = publications_for(eh) if entries else {}
     names = frozenset(str(e.get("name") or "") for e in entries if isinstance(e, dict))
     for entry in entries:
         name = str(entry.get("name") or "") if isinstance(entry, dict) else ""
@@ -230,7 +233,9 @@ def _load_designs(eh: str, secret: str) -> list[dict]:
             continue
         if not isinstance(meta, dict):
             continue
-        designs.append(_shape_design(meta, design_id, eh, secret, names))
+        row = _shape_design(meta, design_id, eh, secret, names)
+        row["publication"] = publications.get(row["design_id"])
+        designs.append(row)
 
     # Newest first. created_at is ISO-8601 UTC, so lexical order is chronological;
     # design_id breaks ties so the response is stable across requests.
