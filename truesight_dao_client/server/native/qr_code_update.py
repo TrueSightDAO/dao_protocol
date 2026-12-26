@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 
 from ..certificates import tree_certificate
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, Submitter, register
+from .base import FlowSpec, IntakeMeta, NativeContext, Submitter, managed_ledger_key, register
 
 logger = logging.getLogger("dao_protocol.native.qr_code_update")
 
@@ -491,12 +491,14 @@ def handle(ctx: NativeContext) -> Plan:
     if ctx.dry_run:
         return plan
     if plan.stripe_cells:
+        # KAN-335: the Stripe tab is protected; write it with agroverse-ledger-manager.
         sheets.batch_update(
             MAIN_LEDGER_ID,
             [
                 {"range": f"{_q(STRIPE_TAB)}!{a1}", "values": [[v]]}
                 for a1, v in plan.stripe_cells.items()
             ],
+            key_path=managed_ledger_key(),
         )
     if plan.cells:
         sheets.batch_update(

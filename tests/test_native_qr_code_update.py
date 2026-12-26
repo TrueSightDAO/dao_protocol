@@ -100,8 +100,10 @@ class FakeSheets:
         self.track.append(list(row) + [""] * (21 - len(row)))
         return {}
 
-    def batch_update(self, sid, data):
+    def batch_update(self, sid, data, key_path=None):
         self.updates.append((sid, data))
+        self.keys = getattr(self, "keys", [])
+        self.keys.append((data[0]["range"].split("!")[0].strip("'") if data else "", key_path))
         return {}
 
     def cells(self, tab):
@@ -515,3 +517,24 @@ def test_release_blanks_a_and_b_so_the_cron_reprocesses(fake, caplog):
     fake.track = [TRACK_HEADERS, []]
     qr.release(META)
     assert fake.updates == [] and "no claim row" in caplog.text
+
+
+def test_stripe_cells_are_written_with_the_ledger_manager_key(fake, monkeypatch):
+    # KAN-335: the Stripe tab is protected and the default listener SA is not on it.
+    monkeypatch.setenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON", "/keys/ledger_manager.json")
+    qr.claim(IntakeMeta(text="x", update_id="Edgar_u_001", message_id="Edgar_m_002"))
+    qr.handle(
+        _ctx(
+            _msg(
+                **{
+                    "QR Code": "QR_A",
+                    "Stripe Session ID": "cs_live_ONE",
+                    "Shipping Provider": "UPS",
+                    "Tracking Number": "1Z9",
+                }
+            )
+        )
+    )
+    keys = dict(fake.keys)
+    assert keys[qr.STRIPE_TAB] == "/keys/ledger_manager.json"
+    assert keys[qr.QR_TAB] is None
