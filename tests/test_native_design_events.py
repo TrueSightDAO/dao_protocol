@@ -364,7 +364,8 @@ def test_ensure_design_json(store):
     assert de._ensure_design_json(up) is True
     body = store.files[up.json_path]
     assert body["dimensions"] == "4x2in" and body["orders"] == []
-    assert body["image_url"].endswith(f"/designs/{up.email_hash}/{DESIGN}.png")
+    assert body["image_path"] == f"designs/{up.email_hash}/{DESIGN}.png"
+    assert "image_url" not in body
     assert de._ensure_design_json(up) is True  # already there
     store.files.clear()
     store.write_ok = False
@@ -435,6 +436,8 @@ def test_handle_refusals(fs, store):
         de.handle(ctx("nothing"))
     with pytest.raises(NotApplicable, match="signature not verified"):
         de.handle(ctx(upload(), submitter=None))
+    with pytest.raises(NotApplicable, match="verified signer has no email"):
+        de.handle(ctx(upload(), submitter=Submitter(name="X", email="")))
     with pytest.raises(NotApplicable, match="no Order ID"):
         de.handle(ctx(order(Timestamp=None), intake=False))
     row = de._row_values(UPD, de.parse(upload()), de.STATUS_PENDING, "")
@@ -540,3 +543,13 @@ def test_dedupe_key_and_spec():
     assert spec.event_tags == (de.TAG_UPLOAD, de.TAG_ORDER)
     assert spec.replaces_actions == ("processDesignEvents", "processDesignOrderEvents")
     assert spec.seen is de.seen and spec.claim is de.claim
+
+
+def test_handle_files_under_the_verified_signer_not_the_typed_email(fs, store):
+    """KAN-328: a typed Email for another customer must not reach their folder."""
+    signer = de.parse(upload())  # EMAIL normalises to WHO.email
+    plan = de.handle(ctx(upload(Email="victim@example.com")))
+    assert plan.json_path == signer.json_path
+    victim = de.parse(upload(Email="victim@example.com"))
+    assert victim.json_path not in store.files
+    assert signer.json_path in store.files

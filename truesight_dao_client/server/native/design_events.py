@@ -88,7 +88,6 @@ HEADERS = [
 ]
 
 DESIGNS_OWNER, DESIGNS_REPO, DESIGNS_BRANCH = "TrueSightDAO", "agroverse-designs", "main"
-DESIGNS_RAW = f"https://raw.githubusercontent.com/{DESIGNS_OWNER}/{DESIGNS_REPO}/{DESIGNS_BRANCH}"
 
 STATUS_PENDING = "Pending"
 STATUS_PROCESSING = "Processing"
@@ -362,7 +361,8 @@ def _design_body(parsed: Parsed) -> dict:
         "design_id": parsed.design_id,
         "email_hash": parsed.email_hash,
         "filename": parsed.filename,
-        "image_url": f"{DESIGNS_RAW}/{parsed.json_path[: -len('.json')]}.png",
+        # KAN-327: the repo is private; Edgar serves the PNG via a signed URL.
+        "image_path": f"{parsed.json_path[: -len('.json')]}.png",
         "dimensions": parsed.dimensions or "4x2in",
         "created_at": parsed.timestamp,
         "orders": [],
@@ -467,6 +467,17 @@ def handle(ctx: NativeContext) -> Plan:
         raise NotApplicable(parsed.error)
     if ctx.submitter is None:
         raise NotApplicable("signature not verified")
+    # KAN-328: the folder is the VERIFIED signer's, never the typed Email line.
+    # Before this, a signer typing another customer's email had a design JSON (and
+    # orders) filed under that customer's folder.
+    signer_email = (ctx.submitter.email or "").lower().strip()
+    if not signer_email:
+        raise NotApplicable("verified signer has no email")
+    if signer_email != parsed.email_norm:
+        logger.warning(
+            "design_events: typed Email differs from the verified signer; using the signer"
+        )
+    parsed = replace(parsed, email=signer_email)
     update_id = _s(ctx.intake.update_id) if ctx.intake else ""
     parsed = _job_key(parsed, update_id)
     if parsed.event_name == EVENT_ORDER and not parsed.dedupe_id:
