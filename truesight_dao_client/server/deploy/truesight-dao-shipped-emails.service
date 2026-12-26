@@ -1,0 +1,15 @@
+# KAN-339: one pass of the shipped-email job (run by the .timer of the same name).
+#   sudo cp truesight-dao-shipped-emails.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now truesight-dao-shipped-emails.timer
+
+[Unit]
+Description=TrueSight DAO: shipped emails for non-Stripe sales (KAN-339)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/dao_protocol
+EnvironmentFile=-/home/ubuntu/dao_protocol/.env
+Environment=DAO_PROTOCOL_ENVIRONMENT=production
+ExecStart=/home/ubuntu/dao_protocol/.venv/bin/truesight-dao-send-shipped-emails

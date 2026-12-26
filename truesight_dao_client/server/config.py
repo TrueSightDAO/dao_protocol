@@ -205,6 +205,12 @@ class Settings(BaseSettings):
     etsy_redirect_uri: str = "https://edgar.truesight.me/etsy/callback"
     etsy_token_file: str = ""
 
+    # KAN-339: shipped email for non-Stripe sales (jobs/shipped_emails.py). The job does
+    # nothing until ``shipped_email_since`` (YYYYMMDD) is set: only sales on or after it
+    # are emailed, so a deploy can never mail the whole sales history.
+    shipped_email_since: str = ""
+    shipped_email_from: str = "Agroverse <admin+edgar@truesight.me>"
+
     # Peppered blind index for owner emails (POST /dao/my-trees-hash, KAN-236). MUST be the
     # same secret lineage-assets CI uses to build trees/<token>.json, else this endpoint
     # hands out tokens that match no cache file. Empty -> fail closed (503); never emit a
