@@ -154,6 +154,12 @@ class Settings(BaseSettings):
     # GitHub PAT for /dao attachment uploads to TrueSightDAO repos (DAO_PROTOCOL_GITHUB_PAT).
     github_pat: str = ""
 
+    # HMAC secret for the short-lived signed /dao/designs/image URLs (KAN-327). The
+    # agroverse-designs repo is private, so the PNG route is authorised by a signed URL.
+    # Empty -> both design routes return 503 (fail closed). DAO_PROTOCOL_DESIGNS_URL_SECRET,
+    # set on Edgar's .env only; never commit a value.
+    designs_url_secret: str = ""
+
     # GitHub repo for the review-queue cache files (DAO_PROTOCOL_GITHUB_REVIEW_QUEUE_REPO).
     # Defaults to treasury-cache in the TrueSightDAO org.
     github_review_queue_repo: str = "TrueSightDAO/treasury-cache"
