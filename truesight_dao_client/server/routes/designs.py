@@ -23,20 +23,25 @@ image route would be a public read of a private repo.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import io
 import json
 import logging
+import os
 import re
 import time
 from datetime import datetime, timezone
 
+import requests
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from ..config import get_settings
 from ..crypto import verify
+from ..jobs import queue
 from ..services import github_upload
 from .dao import _ACAO, _extract_field, _resolve_submitter
 
@@ -119,6 +124,36 @@ def _shape_design(meta: dict, design_id: str, eh: str, secret: str) -> dict:
     }
 
 
+async def _form_text(request: Request) -> str:
+    """The signed block from the form field ``text`` ('' for a non-form body)."""
+    try:
+        form = await request.form()
+    except Exception:  # noqa: BLE001 -- non-form body
+        form = {}
+    return str(form.get("text") or "").strip()
+
+
+def _authenticate(text: str):
+    """(submitter, None) for a valid, fresh, ACTIVE-signer request; else (None, error)."""
+    try:
+        result = verify.verify(text)
+    except verify.VerificationError as exc:
+        return None, _error(401, str(exc) or "signature verification failed")
+    except Exception:  # noqa: BLE001 -- any malformed signed block
+        return None, _error(401, "signature verification failed")
+    if not result or not result.get("success"):
+        return None, _error(401, "signature verification failed")
+
+    sent_at = _parse_timestamp(_extract_field(text, "Timestamp"))
+    if sent_at is None or abs(time.time() - sent_at) > _TIMESTAMP_SKEW_S:
+        return None, _error(401, "request timestamp is missing or too old")
+
+    submitter = _resolve_submitter(result)
+    if submitter is None or not submitter.email:
+        return None, _error(403, "no ACTIVE digital signature for this request")
+    return submitter, None
+
+
 @router.post("/dao/designs/list")
 async def list_designs(request: Request) -> JSONResponse:
     """The signed-in customer's own designs, newest first.
@@ -131,28 +166,10 @@ async def list_designs(request: Request) -> JSONResponse:
     if not secret:
         return _error(503, "designs listing is not configured")
 
-    try:
-        form = await request.form()
-    except Exception:  # noqa: BLE001 -- non-form body
-        form = {}
-    text = str(form.get("text") or "").strip()
-
-    try:
-        result = verify.verify(text)
-    except verify.VerificationError as exc:
-        return _error(401, str(exc) or "signature verification failed")
-    except Exception:  # noqa: BLE001 -- any malformed signed block
-        return _error(401, "signature verification failed")
-    if not result or not result.get("success"):
-        return _error(401, "signature verification failed")
-
-    sent_at = _parse_timestamp(_extract_field(text, "Timestamp"))
-    if sent_at is None or abs(time.time() - sent_at) > _TIMESTAMP_SKEW_S:
-        return _error(401, "request timestamp is missing or too old")
-
-    submitter = _resolve_submitter(result)
-    if submitter is None or not submitter.email:
-        return _error(403, "no ACTIVE digital signature for this request")
+    text = await _form_text(request)
+    submitter, err = _authenticate(text)
+    if err is not None:
+        return err
 
     eh = hashlib.sha256(submitter.email.encode()).hexdigest()
     designs = await run_in_threadpool(_load_designs, eh, secret)
@@ -219,4 +236,185 @@ async def design_image(eh: str, design_id: str, exp: str = "", sig: str = "") ->
         content=data,
         media_type="image/png",
         headers={"Cache-Control": "private, max-age=3600", **_ACAO},
+    )
+
+
+# --------------------------------------------------------------------------- generate
+# KAN-330: "Describe it" -- the customer describes a background and Nano Banana
+# (gemini-2.5-flash-image) paints it. The image comes back as a data URL for the
+# studio editor; nothing is stored until the customer saves their design through
+# the normal signed upload. Text and logos are never drawn by the model: the
+# wrapper forbids them, and the editor adds them on top.
+
+_GEN_TAG = "[DESIGN GENERATE REQUEST]"
+_GEN_MODEL = "gemini-2.5-flash-image"
+_GEN_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{_GEN_MODEL}:generateContent"
+_GEN_WRAP = (
+    " Flat artwork for a 2 x 4 inch portrait chocolate bar label, filling the whole frame"
+    " edge to edge, print-ready, no text, no letters, no logos, no borders, no mockup,"
+    " no product, just the artwork itself."
+)
+_PROMPT_MAX = 500
+_QUOTA_TTL_S = 2 * 24 * 3600
+
+
+class GenerationFailed(Exception):
+    """A customer-facing reason the image could not be made."""
+
+
+def _gemini_key() -> str:
+    settings = get_settings()
+    return (getattr(settings, "gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "")).strip()
+
+
+def _limits() -> tuple[int, int]:
+    settings = get_settings()
+    return (
+        int(getattr(settings, "designs_gen_daily_per_signer", 20)),
+        int(getattr(settings, "designs_gen_daily_global", 300)),
+    )
+
+
+def _reserve(eh: str) -> tuple[list[str], int] | str:
+    """Take one generation from today's per-signer and global budgets (UTC day).
+
+    Returns (keys, remaining_for_signer), or a customer-facing message when a budget
+    is spent. Raises when Redis is unreachable -- the caller fails closed.
+    """
+    conn = queue.connection()
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    keys = [f"designs:gen:{eh}:{day}", f"designs:gen:all:{day}"]
+    per_signer, global_cap = _limits()
+    mine = conn.incr(keys[0])
+    everyone = conn.incr(keys[1])
+    for k in keys:
+        conn.expire(k, _QUOTA_TTL_S)
+    if mine > per_signer or everyone > global_cap:
+        _release(keys)
+        if mine > per_signer:
+            return (
+                f"You have used today's {per_signer} image generations. Please try again tomorrow."
+            )
+        return "Image generation is busy today. Please try again tomorrow."
+    return keys, per_signer - mine
+
+
+def _release(keys: list[str]) -> None:
+    """Give back a reserved generation (failed call). Never raises."""
+    try:
+        conn = queue.connection()
+        for k in keys:
+            conn.decr(k)
+    except Exception:  # noqa: BLE001 -- best effort
+        logger.warning("designs: could not release a generation reservation")
+
+
+def _to_label_png(raw: bytes) -> bytes:
+    """Centre-crop to 1:2 portrait and resize to exactly 600x1200 PNG."""
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    w, h = img.size
+    if w * 2 > h:  # too wide: crop the sides
+        cw = h // 2
+        img = img.crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h))
+    else:  # too tall: crop top and bottom
+        ch = w * 2
+        img = img.crop((0, (h - ch) // 2, w, (h - ch) // 2 + ch))
+    img = img.resize((600, 1200), Image.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+def _generate(prompt: str, key: str) -> bytes:
+    """One Nano Banana call -> a 600x1200 label PNG. Raises GenerationFailed."""
+    body = {
+        "contents": [{"parts": [{"text": prompt + _GEN_WRAP}]}],
+        "generationConfig": {
+            "responseModalities": ["IMAGE"],
+            "imageConfig": {"aspectRatio": "9:16"},
+        },
+    }
+    try:
+        resp = requests.post(_GEN_URL, headers={"x-goog-api-key": key}, json=body, timeout=120)
+    except requests.RequestException as exc:
+        logger.warning("designs: image service unreachable: %s", type(exc).__name__)
+        raise GenerationFailed("The image service is unavailable. Please try again.") from exc
+    if resp.status_code != 200:
+        logger.warning("designs: image service returned %s", resp.status_code)
+        raise GenerationFailed("The image service is unavailable. Please try again.")
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise GenerationFailed("The image service is unavailable. Please try again.") from exc
+    candidates = data.get("candidates") or [{}]
+    parts = ((candidates[0] or {}).get("content") or {}).get("parts") or []
+    for part in parts:
+        inline = (part or {}).get("inlineData") or (part or {}).get("inline_data") or {}
+        if inline.get("data"):
+            try:
+                return _to_label_png(base64.b64decode(inline["data"]))
+            except Exception as exc:  # noqa: BLE001 -- undecodable image
+                raise GenerationFailed(
+                    "We couldn't make an image from that description. Try rewording it."
+                ) from exc
+    raise GenerationFailed("We couldn't make an image from that description. Try rewording it.")
+
+
+@router.post("/dao/designs/generate")
+async def generate_background(request: Request) -> JSONResponse:
+    """Paint a label background from the customer's description (signed request).
+
+    Body: a dao-client signed ``[DESIGN GENERATE REQUEST]`` with ``Timestamp`` and a
+    one-line ``Prompt`` (at most 500 characters). Limits: per signer and overall per
+    UTC day (settings). The prompt and the email are never logged.
+    """
+    key = _gemini_key()
+    if not key:
+        return _error(503, "image generation is not configured")
+
+    text = await _form_text(request)
+    if _GEN_TAG not in text:
+        return _error(400, "not a design generate request")
+    submitter, err = _authenticate(text)
+    if err is not None:
+        return err
+
+    prompt = (_extract_field(text, "Prompt") or "").strip()
+    if not prompt:
+        return _error(400, "Please describe the background you want.")
+    if len(prompt) > _PROMPT_MAX:
+        return _error(400, f"Please keep the description under {_PROMPT_MAX} characters.")
+
+    eh = hashlib.sha256(submitter.email.encode()).hexdigest()
+    try:
+        reserved = await run_in_threadpool(_reserve, eh)
+    except Exception:  # noqa: BLE001 -- no budget tracking -> no spending
+        logger.warning("designs: generation budget store unavailable", exc_info=True)
+        return _error(503, "Image generation is temporarily unavailable. Please try again.")
+    if isinstance(reserved, str):
+        return _error(429, reserved)
+    keys, remaining = reserved
+
+    try:
+        png = await run_in_threadpool(_generate, prompt, key)
+    except GenerationFailed as exc:
+        await run_in_threadpool(_release, keys)
+        return _error(502, str(exc))
+    except Exception:  # noqa: BLE001
+        await run_in_threadpool(_release, keys)
+        logger.warning("designs: image generation failed", exc_info=True)
+        return _error(502, "The image service is unavailable. Please try again.")
+
+    logger.info(
+        "designs: generated a background (prompt %d chars, %d left today)", len(prompt), remaining
+    )
+    return JSONResponse(
+        {
+            "status": "ok",
+            "image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+            "remaining_today": remaining,
+        },
+        headers=_ACAO,
     )
