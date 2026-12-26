@@ -16,7 +16,7 @@ import logging
 import os
 import re
 
-from .jobs import inventory_snapshot, webhook_trigger
+from .jobs import inventory_snapshot, lineage_sync, webhook_trigger
 from .native import base as _native_base
 from .native import run_for_event
 from .native.runner import DUPLICATE, MODE_ON, SUCCEEDED
@@ -447,5 +447,9 @@ def dispatch_event(text: str, intake=None, claimed: tuple = (), submitter=None) 
                 # Rails enqueues AgroverseInventorySnapshotPublishWorker after a ledger webhook
                 # succeeds (refresh the public inventory JSON). It's a GET ?action=&token=.
                 inventory_snapshot.publish()
+            if lineage_sync.wants_sync(text):
+                # The webhooks above have returned, so the QR rows are updated; rebuild
+                # lineage-assets qrs/ now instead of waiting for its (late) cron.
+                lineage_sync.request_sync()
             return  # first-match-wins (Rails if/elsif)
     logger.info("dispatch: no event-tag routing matched")
