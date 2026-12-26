@@ -625,3 +625,70 @@ def test_generate_malformed_form_is_rejected(gen):
         "/dao/designs/generate", content=b"x", headers={"content-type": "multipart/form-data"}
     )
     assert r.status_code == 400 and gen["calls"] == []
+
+
+# ---- KAN-329: companion files (background + layers) and cacao ----
+
+
+def test_list_exposes_companion_files_and_cacao(env):
+    _design(env, "d1", "2026-12-20T00:00:00Z", cacao="70%")
+    _design(env, "d0", "2026-12-01T00:00:00Z", cacao="99%")
+    env["listing"] += [{"name": "d1.bg.png"}, {"name": "d1.layers.json"}]
+    d1, d0 = _list().json()["designs"]
+    assert d1["cacao"] == "70%" and d0["cacao"] == ""
+    assert d1["background_path"].startswith(f"/dao/designs/file/{EH}/d1.bg.png?exp=")
+    assert d1["layers_path"].startswith(f"/dao/designs/file/{EH}/d1.layers.json?exp=")
+    assert d0["background_path"] is None and d0["layers_path"] is None
+    env["raw"][f"designs/{EH}/d1.bg.png"] = b"bgpng"
+    env["raw"][f"designs/{EH}/d1.layers.json"] = b'{"v":1}'
+    bg = client.get(d1["background_path"])
+    assert bg.status_code == 200 and bg.content == b"bgpng"
+    assert (
+        bg.headers["content-type"] == "image/png"
+        and bg.headers["access-control-allow-origin"] == "*"
+    )
+    ly = client.get(d1["layers_path"])
+    assert ly.status_code == 200 and ly.headers["content-type"] == "application/json"
+
+
+def _file_url(eh=EH, name="d1.bg.png", exp=None, sig=None):
+    exp = exp if exp is not None else int(time.time()) + 600
+    sig = sig if sig is not None else designs_module._sign_file(eh, name, exp, SECRET)
+    return f"/dao/designs/file/{eh}/{name}?exp={exp}&sig={sig}"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        _file_url(sig="0" * 64),
+        _file_url(sig=""),
+        f"/dao/designs/file/{EH}/d1.bg.png?exp=abc&sig=x",
+        f"/dao/designs/file/{'Z' * 64}/d1.bg.png?exp=1&sig=x",
+        f"/dao/designs/file/{EH}/d1.json?exp=1&sig=x",  # not a companion file
+        f"/dao/designs/file/{EH}/d1.png?exp=1&sig=x",
+        # an image signature must not unlock a companion file
+        _file_url(sig=designs_module._sign(EH, "d1", int(time.time()) + 600, SECRET)),
+    ],
+)
+def test_file_forbidden(env, url):
+    assert client.get(url).status_code == 403
+
+
+def test_file_expired_missing_and_unconfigured(env):
+    r = client.get(_file_url(exp=int(time.time()) - 1))
+    assert r.status_code == 403 and r.json()["error"] == "link expired"
+    assert client.get(_file_url()).status_code == 404
+    env["secret"] = ""
+    assert client.get(_file_url()).status_code == 503
+
+
+@pytest.mark.parametrize("typed, stored", [("70%", "70%"), ("81%", "81%"), ("95%", ""), (None, "")])
+def test_design_json_stores_cacao(monkeypatch, signer, typed, stored):
+    written = []
+    monkeypatch.setattr(github_upload, "write_design_json", lambda *a: written.append(a) or True)
+    text = UPLOAD.format(eh=EH)
+    if typed:
+        text = text.replace("- Dimensions", f"- Cacao: {typed}\n- Dimensions", 1)
+        text = text.replace("- Filename:", f"- Cacao: {typed}\n- Filename:", 1)
+    dao_routes._write_design_json(text, {})
+    assert written[0][4]["cacao"] == stored
