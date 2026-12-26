@@ -268,6 +268,10 @@ def test_run_defaults_now_and_main(monkeypatch, fs, mail, capsys):
         return []
 
     monkeypatch.setattr(eo, "fetch_receipts", fake)
+    from truesight_dao_client.server.jobs import etsy_tracking
+
+    monkeypatch.setattr(etsy_tracking, "run", lambda: {"pushed": 0})
     eo.main([])
-    assert "'new': 0" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "'new': 0" in out and "'pushed': 0" in out
     assert seen["min"] > NOW - eo.LOOKBACK_S - 10**8
