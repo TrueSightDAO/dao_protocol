@@ -29,6 +29,7 @@ from .routes import (
     dao,
     design_gallery,
     designs,
+    etsy,
     events_catalog,
     health,
     proxy,
@@ -148,6 +149,7 @@ def create_app() -> FastAPI:
     app.include_router(stripe_webhook.router, tags=["stripe_webhook"])
     app.include_router(subscription_obligation.router, tags=["subscription_obligation"])
     app.include_router(query.router, tags=["dao_query"])
+    app.include_router(etsy.router, tags=["etsy"])
     app.include_router(watermark.router, tags=["dao_watermark"])
     return app
 
