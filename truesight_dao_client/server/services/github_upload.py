@@ -346,3 +346,21 @@ def get_file_content(owner: str, repo: str, path: str) -> bytes | None:
     except requests.RequestException as exc:
         logger.warning("get_file_content failed: %s", exc)
         return None
+
+
+def get_raw_file(owner: str, repo: str, path: str) -> bytes | None:
+    """File bytes via the raw media type (KAN-327): works for files over 1 MB, which the
+    JSON contents API returns with an empty ``content``. None on no PAT / non-200 / error."""
+    pat = get_settings().github_pat
+    if not pat:
+        return None
+    api = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
+    headers = {"Authorization": f"token {pat}", "Accept": "application/vnd.github.raw"}
+    try:
+        resp = requests.get(api, headers=headers, timeout=30)
+        if resp.status_code == 200:
+            return resp.content
+        return None
+    except requests.RequestException as exc:
+        logger.warning("get_raw_file failed: %s", exc)
+        return None

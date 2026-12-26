@@ -12,6 +12,7 @@ and email onboarding only run on a verified signature.
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import os
 import re
@@ -244,6 +245,68 @@ def _extract_field(text: str, label: str) -> str | None:
     header = norm.split("\n--------", 1)[0]
     m = re.search(rf"(?im)^-\s*{re.escape(label)}:\s*(.+)$", header)
     return m.group(1).strip() if m else None
+
+
+_DESIGNS_URL_RE = re.compile(
+    r"https://github\.com/TrueSightDAO/agroverse-designs/(?:blob|tree)/[^/\s]+/(\S+)", re.I
+)
+
+
+def _design_upload_allowed(text: str, verification_result: dict | None) -> bool:
+    """KAN-327: may this submission's attachments be uploaded?
+
+    Only [DESIGN UPLOAD EVENT] is restricted: every agroverse-designs destination URL in
+    it must sit under designs/<sha256(verified ACTIVE signer email)>/. Without this the
+    page-built URL (typed email) let any signer plant a PNG in another customer's folder.
+    Other events are unchanged.
+    """
+    if "[DESIGN UPLOAD EVENT]" not in (text or ""):
+        return True
+    submitter = _resolve_submitter(verification_result)
+    if submitter is None or not submitter.email:
+        return False
+    prefix = "designs/" + hashlib.sha256(submitter.email.encode()).hexdigest() + "/"
+    paths = [m.group(1) for m in _DESIGNS_URL_RE.finditer(text)]
+    return all(p.startswith(prefix) and ".." not in p for p in paths)
+
+
+def _write_design_json(text: str, verification_result: dict | None) -> bool:
+    """Write designs/<sha256(signer email)>/<id>.json for a [DESIGN UPLOAD EVENT] (KAN-327).
+
+    The folder comes from the signature-VERIFIED ACTIVE signer, never the typed
+    ``Email`` line: before KAN-327 any verified signer could file a design into anyone's
+    folder by typing their email. No ACTIVE signer -> nothing is written. The stored
+    ``image_path`` is repo-relative because the repo is private; Edgar serves the PNG
+    through /dao/designs/image with a signed URL. Never raises.
+    """
+    try:
+        submitter = _resolve_submitter(verification_result)
+        if submitter is None or not submitter.email:
+            return False
+        design_id = _extract_field(text, "Design ID") or ""
+        if not design_id:
+            return False
+        eh = hashlib.sha256(submitter.email.encode()).hexdigest()
+        return bool(
+            github_upload.write_design_json(
+                "TrueSightDAO",
+                "agroverse-designs",
+                "main",
+                f"designs/{eh}/{design_id}.json",
+                {
+                    "design_id": design_id,
+                    "email_hash": eh,
+                    "filename": _extract_field(text, "Filename") or "",
+                    "image_path": f"designs/{eh}/{design_id}.png",
+                    "dimensions": _extract_field(text, "Dimensions") or "4x2in",
+                    "created_at": _extract_field(text, "Timestamp") or "",
+                    "orders": [],
+                },
+            )
+        )
+    except Exception:  # noqa: BLE001 -- design JSON is best-effort, like before
+        logger.warning("design JSON write failed", exc_info=True)
+        return False
 
 
 def _safe_hash(hash_key: str) -> str:
@@ -816,6 +879,8 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                 _parts.append((getattr(part, "filename", None), await part.read()))
             except Exception:
                 pass
+    if not _design_upload_allowed(text, verification_result):
+        _parts = []  # KAN-327: a design PNG may only land in the signer's own folder
     if len(_parts) == 1:
         # unchanged single-file path (keeps existing behaviour + monkeypatch seam)
         file_uploaded = github_upload.upload_if_referenced(text, _parts[0][1], _parts[0][0])
@@ -824,29 +889,7 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
 
     # --- design JSON for [DESIGN UPLOAD EVENT] ---
     if signature_verification == "success" and "[DESIGN UPLOAD EVENT]" in text and file_uploaded:
-        try:
-            import hashlib
-            import json as _json
-            email = (_extract_field(text, "Email") or "").lower().strip()
-            design_id = _extract_field(text, "Design ID") or ""
-            filename = _extract_field(text, "Filename") or ""
-            if email and design_id:
-                eh = hashlib.sha256(email.encode()).hexdigest()
-                json_path = f"designs/{eh}/{design_id}.json"
-                design_written = github_upload.write_design_json(
-                    "TrueSightDAO", "agroverse-designs", "main", json_path,
-                    {
-                        "design_id": design_id,
-                        "email_hash": eh,
-                        "filename": filename,
-                        "image_url": f"https://raw.githubusercontent.com/TrueSightDAO/agroverse-designs/main/designs/{eh}/{design_id}.png",
-                        "dimensions": _extract_field(text, "Dimensions") or "4x2in",
-                        "created_at": (_extract_field(text, "Timestamp") or ""),
-                        "orders": [],
-                    }
-                )
-        except Exception:
-            pass
+        design_written = _write_design_json(text, verification_result)
 
     # --- design dedup log ---
     if signature_verification == "success":
