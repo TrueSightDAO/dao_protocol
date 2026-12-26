@@ -338,3 +338,228 @@ def test_get_raw_file(monkeypatch, pat, outcome, expected):
     assert github_upload.get_raw_file("o", "r", "p.png") == expected
     if pat:
         assert seen["accept"] == "application/vnd.github.raw"
+
+
+# ---- generate (KAN-330 "Describe it") ----
+
+import base64 as _b64  # noqa: E402
+import io as _io  # noqa: E402
+
+from PIL import Image as _Image  # noqa: E402
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.v = {}
+        self.expires = {}
+
+    def incr(self, k):
+        self.v[k] = self.v.get(k, 0) + 1
+        return self.v[k]
+
+    def decr(self, k):
+        self.v[k] = self.v.get(k, 0) - 1
+        return self.v[k]
+
+    def expire(self, k, ttl):
+        self.expires[k] = ttl
+
+
+def _png(w, h):
+    buf = _io.BytesIO()
+    _Image.new("RGB", (w, h), (120, 60, 30)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class _GenResp:
+    def __init__(self, status=200, payload=None, bad_json=False):
+        self.status_code, self._p, self._bad = status, payload, bad_json
+
+    def json(self):
+        if self._bad:
+            raise ValueError("not json")
+        return self._p
+
+
+def _gemini_ok(w=768, h=1344, key="inlineData"):
+    data = _b64.b64encode(_png(w, h)).decode()
+    return _GenResp(
+        200, {"candidates": [{"content": {"parts": [{"text": "x"}, {key: {"data": data}}]}}]}
+    )
+
+
+def _gen_text(prompt="Lush rainforest with a cacao pod", ts=None, tag="[DESIGN GENERATE REQUEST]"):
+    ts = ts if ts is not None else datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    lines = [tag, f"- Timestamp: {ts}"]
+    if prompt is not None:
+        lines.append(f"- Prompt: {prompt}")
+    return "\n".join(lines) + "\n--------\nMy Digital Signature: KEY\nRequest Transaction ID: SIG"
+
+
+@pytest.fixture
+def gen(env, monkeypatch):
+    st = {
+        "redis": _FakeRedis(),
+        "resp": _gemini_ok(),
+        "calls": [],
+        "per": 20,
+        "glob": 300,
+        "key": "gk",
+    }
+
+    def settings():
+        return SimpleNamespace(
+            designs_url_secret=SECRET,
+            gemini_api_key=st["key"],
+            designs_gen_daily_per_signer=st["per"],
+            designs_gen_daily_global=st["glob"],
+        )
+
+    def post(url, headers, json, timeout):
+        st["calls"].append((url, headers, json))
+        r = st["resp"]
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    def conn():
+        r = st["redis"]
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(designs_module, "get_settings", settings)
+    monkeypatch.setattr(designs_module.requests, "post", post)
+    monkeypatch.setattr(designs_module.queue, "connection", conn)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    return st
+
+
+def _gen(text=None):
+    return client.post(
+        "/dao/designs/generate", data={"text": text if text is not None else _gen_text()}
+    )
+
+
+def test_generate_ok_returns_600x1200_png_and_counts(gen):
+    r = _gen()
+    assert r.status_code == 200 and r.headers["access-control-allow-origin"] == "*"
+    body = r.json()
+    assert body["status"] == "ok" and body["remaining_today"] == 19
+    raw = _b64.b64decode(body["image"].split(",", 1)[1])
+    assert _Image.open(_io.BytesIO(raw)).size == (600, 1200)
+    url, headers, sent = gen["calls"][0]
+    assert url.endswith("gemini-2.5-flash-image:generateContent") and headers == {
+        "x-goog-api-key": "gk"
+    }
+    prompt = sent["contents"][0]["parts"][0]["text"]
+    assert prompt.startswith("Lush rainforest") and "no text, no letters, no logos" in prompt
+    assert sent["generationConfig"]["imageConfig"] == {"aspectRatio": "9:16"}
+    assert sorted(gen["redis"].v.values()) == [1, 1]
+    assert set(gen["redis"].expires.values()) == {2 * 24 * 3600}
+
+
+@pytest.mark.parametrize("w,h", [(1344, 768), (500, 1000), (300, 1200)])
+def test_generate_crops_any_shape_to_label(gen, w, h):
+    gen["resp"] = _gemini_ok(w, h, key="inline_data")
+    raw = _b64.b64decode(_gen().json()["image"].split(",", 1)[1])
+    assert _Image.open(_io.BytesIO(raw)).size == (600, 1200)
+
+
+def test_generate_key_from_plain_env(gen, monkeypatch):
+    gen["key"] = ""
+    monkeypatch.setenv("GEMINI_API_KEY", "envkey")
+    assert _gen().status_code == 200
+    assert gen["calls"][0][1] == {"x-goog-api-key": "envkey"}
+
+
+def test_generate_not_configured_503(gen):
+    gen["key"] = ""
+    assert _gen().status_code == 503 and gen["calls"] == []
+
+
+def test_generate_requires_its_tag(gen):
+    r = _gen(_gen_text(tag="[DESIGNS LIST REQUEST]"))
+    assert r.status_code == 400 and gen["calls"] == []
+
+
+def test_generate_auth_failures(gen, env):
+    env["verify"] = designs_module.verify.VerificationError("bad")
+    assert _gen().status_code == 401
+    env["verify"] = {"success": True}
+    env["submitter"] = None
+    assert _gen().status_code == 403
+    assert gen["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "prompt, msg", [(None, "describe"), ("   ", "describe"), ("x" * 501, "under 500")]
+)
+def test_generate_prompt_validation(gen, prompt, msg):
+    r = _gen(_gen_text(prompt=prompt))
+    assert r.status_code == 400 and msg in r.json()["error"] and gen["calls"] == []
+
+
+def test_generate_per_signer_limit(gen):
+    gen["per"] = 2
+    assert _gen().status_code == 200 and _gen().status_code == 200
+    r = _gen()
+    assert r.status_code == 429 and "today's 2" in r.json()["error"]
+    assert len(gen["calls"]) == 2
+    assert sorted(gen["redis"].v.values()) == [2, 2]  # the refused try was given back
+
+
+def test_generate_global_limit(gen):
+    gen["glob"] = 1
+    assert _gen().status_code == 200
+    r = _gen()
+    assert r.status_code == 429 and "busy today" in r.json()["error"]
+
+
+def test_generate_budget_store_down_fails_closed(gen):
+    gen["redis"] = ConnectionError("redis down")
+    r = _gen()
+    assert r.status_code == 503 and gen["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "resp, msg",
+    [
+        (requests.RequestException("boom"), "unavailable"),
+        (_GenResp(500, {}), "unavailable"),
+        (_GenResp(200, bad_json=True), "unavailable"),
+        (_GenResp(200, {"candidates": [{"content": {"parts": [{"text": "sorry"}]}}]}), "rewording"),
+        (_GenResp(200, {"candidates": []}), "rewording"),
+        (_GenResp(200, {}), "rewording"),
+        (
+            _GenResp(
+                200,
+                {
+                    "candidates": [
+                        {"content": {"parts": [{"inlineData": {"data": "bm90IGFuIGltYWdl"}}]}}
+                    ]
+                },
+            ),
+            "rewording",
+        ),
+    ],
+)
+def test_generate_failures_release_the_reservation(gen, resp, msg):
+    gen["resp"] = resp
+    r = _gen()
+    assert r.status_code == 502 and msg in r.json()["error"]
+    assert all(v == 0 for v in gen["redis"].v.values())
+
+
+def test_generate_unexpected_error_releases(gen, monkeypatch):
+    def boom(prompt, key):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(designs_module, "_generate", boom)
+    r = _gen()
+    assert r.status_code == 502 and all(v == 0 for v in gen["redis"].v.values())
+
+
+def test_release_never_raises(gen):
+    gen["redis"] = ConnectionError("down")
+    designs_module._release(["a", "b"])  # logs, does not raise

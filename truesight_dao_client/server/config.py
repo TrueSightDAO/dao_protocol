@@ -160,6 +160,13 @@ class Settings(BaseSettings):
     # set on Edgar's .env only; never commit a value.
     designs_url_secret: str = ""
 
+    # KAN-330 "Describe it": Nano Banana label backgrounds. The key is read from
+    # DAO_PROTOCOL_GEMINI_API_KEY, else the plain GEMINI_API_KEY in Edgar's .env.
+    # Limits are per UTC day: per verified signer (Gary 2026-12-26: 20) and overall.
+    gemini_api_key: str = ""
+    designs_gen_daily_per_signer: int = 20
+    designs_gen_daily_global: int = 300
+
     # GitHub repo for the review-queue cache files (DAO_PROTOCOL_GITHUB_REVIEW_QUEUE_REPO).
     # Defaults to treasury-cache in the TrueSightDAO org.
     github_review_queue_repo: str = "TrueSightDAO/treasury-cache"
