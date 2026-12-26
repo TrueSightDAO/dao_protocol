@@ -265,3 +265,6 @@ def main(argv: list[str] | None = None) -> None:
     argparse.ArgumentParser(description=__doc__.split("\n", 1)[0]).parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     print(run())
+    from . import etsy_tracking  # KAN-342: push tracking for orders whose sale has shipped
+
+    print(etsy_tracking.run())
