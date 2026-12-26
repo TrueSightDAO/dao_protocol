@@ -106,7 +106,27 @@ def _parse_timestamp(value: str | None) -> float | None:
     return parsed.timestamp()
 
 
-def _shape_design(meta: dict, design_id: str, eh: str, secret: str) -> dict:
+# KAN-329: companion files saved by the studio next to <id>.png, for re-editing:
+# <id>.bg.png (the clean background) and <id>.layers.json (editor layers + cacao).
+_FILE_RE = re.compile(r"^([A-Za-z0-9_-]{1,80})\.(bg\.png|layers\.json)$")
+_CACAO = ("70%", "81%")
+
+
+def _sign_file(eh: str, name: str, exp: int, secret: str) -> str:
+    """HMAC-SHA256(secret, "file:<eh>/<name>:<exp>") as hex (distinct from image sigs)."""
+    payload = f"file:{eh}/{name}:{exp}".encode()
+    return hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
+
+
+def signed_file_path(eh: str, name: str, secret: str, now: float | None = None) -> str:
+    """Site-relative signed URL path for one companion file."""
+    exp = int(now if now is not None else time.time()) + _URL_TTL_S
+    return f"/dao/designs/file/{eh}/{name}?exp={exp}&sig={_sign_file(eh, name, exp, secret)}"
+
+
+def _shape_design(
+    meta: dict, design_id: str, eh: str, secret: str, names: frozenset = frozenset()
+) -> dict:
     """Project one stored design JSON onto the list response row.
 
     Legacy JSON may carry only ``image_url`` (a raw.githubusercontent URL that cannot
@@ -121,6 +141,17 @@ def _shape_design(meta: dict, design_id: str, eh: str, secret: str) -> dict:
         "dimensions": str(meta.get("dimensions") or ""),
         "orders": orders if isinstance(orders, list) else [],
         "image_path": signed_image_path(eh, design_id, secret),
+        "cacao": meta.get("cacao") if meta.get("cacao") in _CACAO else "",
+        "background_path": (
+            signed_file_path(eh, f"{design_id}.bg.png", secret)
+            if f"{design_id}.bg.png" in names
+            else None
+        ),
+        "layers_path": (
+            signed_file_path(eh, f"{design_id}.layers.json", secret)
+            if f"{design_id}.layers.json" in names
+            else None
+        ),
     }
 
 
@@ -180,7 +211,9 @@ def _load_designs(eh: str, secret: str) -> list[dict]:
     """Read every design JSON in designs/<eh>/ (blocking GitHub calls; run in a thread)."""
     entries = github_upload.list_design_directory(_DESIGNS_OWNER, _DESIGNS_REPO, f"designs/{eh}")
     designs: list[dict] = []
-    for entry in entries if isinstance(entries, list) else []:
+    entries = entries if isinstance(entries, list) else []
+    names = frozenset(str(e.get("name") or "") for e in entries if isinstance(e, dict))
+    for entry in entries:
         name = str(entry.get("name") or "") if isinstance(entry, dict) else ""
         if not name.endswith(".json"):
             continue
@@ -197,7 +230,7 @@ def _load_designs(eh: str, secret: str) -> list[dict]:
             continue
         if not isinstance(meta, dict):
             continue
-        designs.append(_shape_design(meta, design_id, eh, secret))
+        designs.append(_shape_design(meta, design_id, eh, secret, names))
 
     # Newest first. created_at is ISO-8601 UTC, so lexical order is chronological;
     # design_id breaks ties so the response is stable across requests.
@@ -235,6 +268,37 @@ async def design_image(eh: str, design_id: str, exp: str = "", sig: str = "") ->
     return Response(
         content=data,
         media_type="image/png",
+        headers={"Cache-Control": "private, max-age=3600", **_ACAO},
+    )
+
+
+@router.get("/dao/designs/file/{eh}/{name}")
+async def design_file(eh: str, name: str, exp: str = "", sig: str = "") -> Response:
+    """Stream a studio companion file (<id>.bg.png / <id>.layers.json), signed URL only."""
+    secret = _secret()
+    if not secret:
+        return _error(503, "design files are not configured")
+    match = _FILE_RE.match(name or "")
+    if not _HEX64_RE.match(eh or "") or not match:
+        return _error(403, "forbidden")
+    try:
+        expiry = int(exp)
+    except (TypeError, ValueError):
+        return _error(403, "forbidden")
+    if expiry < int(time.time()):
+        return _error(403, "link expired")
+    if not sig or not hmac.compare_digest(sig, _sign_file(eh, name, expiry, secret)):
+        return _error(403, "forbidden")
+
+    data = await run_in_threadpool(
+        github_upload.get_raw_file, _DESIGNS_OWNER, _DESIGNS_REPO, f"designs/{eh}/{name}"
+    )
+    if not data:
+        return _error(404, "design file not found")
+    media = "image/png" if match.group(2) == "bg.png" else "application/json"
+    return Response(
+        content=data,
+        media_type=media,
         headers={"Cache-Control": "private, max-age=3600", **_ACAO},
     )
 
