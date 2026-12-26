@@ -255,6 +255,13 @@ _GEN_WRAP = (
     " no product, just the artwork itself."
 )
 _PROMPT_MAX = 500
+_BASE_MAX_BYTES = 6 * 1024 * 1024
+_EDIT_WRAP = (
+    "Edit this chocolate bar label artwork: {change}. Keep everything else the same:"
+    " the composition, layout, colours, style and subject, unless the change asks"
+    " otherwise. Keep it flat artwork filling the whole frame edge to edge, no text,"
+    " no letters, no logos, no borders, no mockup, no product."
+)
 _QUOTA_TTL_S = 2 * 24 * 3600
 
 
@@ -327,10 +334,40 @@ def _to_label_png(raw: bytes) -> bytes:
     return out.getvalue()
 
 
-def _generate(prompt: str, key: str) -> bytes:
-    """One Nano Banana call -> a 600x1200 label PNG. Raises GenerationFailed."""
+def _pad_to_9x16(raw: bytes) -> bytes:
+    """Fit a 1:2 label into a 9:16 frame for editing, without drift.
+
+    The label is scaled to 1344px tall (672 wide) and centred on a 768x1344 canvas
+    whose side margins are a blurred stretch of the label. The model edits at 9:16;
+    _to_label_png then crops the centre 1:2 back out -- the same 672-wide region --
+    so repeated edits do not eat into the edges.
+    """
+    from PIL import Image, ImageFilter
+
+    img = Image.open(io.BytesIO(raw)).convert("RGB").resize((672, 1344), Image.LANCZOS)
+    canvas = img.resize((768, 1344), Image.LANCZOS).filter(ImageFilter.GaussianBlur(24))
+    canvas.paste(img, (48, 0))
+    out = io.BytesIO()
+    canvas.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _generate(prompt: str, key: str, base: bytes | None = None) -> bytes:
+    """One Nano Banana call -> a 600x1200 label PNG. Raises GenerationFailed.
+
+    With ``base`` (the current label background) the call EDITS that image per the
+    prompt instead of painting a new one.
+    """
+    if base is None:
+        parts = [{"text": prompt + _GEN_WRAP}]
+    else:
+        padded = base64.b64encode(_pad_to_9x16(base)).decode("ascii")
+        parts = [
+            {"inlineData": {"mimeType": "image/png", "data": padded}},
+            {"text": _EDIT_WRAP.format(change=prompt)},
+        ]
     body = {
-        "contents": [{"parts": [{"text": prompt + _GEN_WRAP}]}],
+        "contents": [{"parts": parts}],
         "generationConfig": {
             "responseModalities": ["IMAGE"],
             "imageConfig": {"aspectRatio": "9:16"},
@@ -374,7 +411,11 @@ async def generate_background(request: Request) -> JSONResponse:
     if not key:
         return _error(503, "image generation is not configured")
 
-    text = await _form_text(request)
+    try:
+        form = await request.form()
+    except Exception:  # noqa: BLE001 -- non-form body
+        form = {}
+    text = str(form.get("text") or "").strip()
     if _GEN_TAG not in text:
         return _error(400, "not a design generate request")
     submitter, err = _authenticate(text)
@@ -387,6 +428,27 @@ async def generate_background(request: Request) -> JSONResponse:
     if len(prompt) > _PROMPT_MAX:
         return _error(400, f"Please keep the description under {_PROMPT_MAX} characters.")
 
+    # Edit mode: the current background travels as the "base" file, bound to the
+    # signature by its SHA-256 in the signed text.
+    base = None
+    base_sha = (_extract_field(text, "Base Image SHA256") or "").strip().lower()
+    if base_sha:
+        upload = form.get("base")
+        data = await upload.read() if upload is not None and hasattr(upload, "read") else b""
+        if not data:
+            return _error(400, "The current background is missing. Please try again.")
+        if len(data) > _BASE_MAX_BYTES:
+            return _error(400, "The current background is too large to adjust.")
+        if hashlib.sha256(data).hexdigest() != base_sha:
+            return _error(400, "The background does not match the signed request.")
+        try:
+            from PIL import Image
+
+            Image.open(io.BytesIO(data)).verify()
+        except Exception:  # noqa: BLE001 -- not an image
+            return _error(400, "The current background is not an image.")
+        base = data
+
     eh = hashlib.sha256(submitter.email.encode()).hexdigest()
     try:
         reserved = await run_in_threadpool(_reserve, eh)
@@ -398,7 +460,7 @@ async def generate_background(request: Request) -> JSONResponse:
     keys, remaining = reserved
 
     try:
-        png = await run_in_threadpool(_generate, prompt, key)
+        png = await run_in_threadpool(_generate, prompt, key, base)
     except GenerationFailed as exc:
         await run_in_threadpool(_release, keys)
         return _error(502, str(exc))
@@ -408,7 +470,10 @@ async def generate_background(request: Request) -> JSONResponse:
         return _error(502, "The image service is unavailable. Please try again.")
 
     logger.info(
-        "designs: generated a background (prompt %d chars, %d left today)", len(prompt), remaining
+        "designs: %s a background (prompt %d chars, %d left today)",
+        "adjusted" if base is not None else "generated",
+        len(prompt),
+        remaining,
     )
     return JSONResponse(
         {
