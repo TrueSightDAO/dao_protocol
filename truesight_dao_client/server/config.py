@@ -196,6 +196,15 @@ class Settings(BaseSettings):
     # middleware, zero overhead. `release_stage` defaults to `environment` above.
     bugsnag_api_key: str = ""
 
+    # KAN-340: Etsy Open API v3 (AgroverseCacao shop). Keystring + shared secret come from
+    # the Etsy developer portal; the OAuth token is stored in ``etsy_token_file`` (default
+    # ``<repo>/config/etsy/etsy_token.json``, git-ignored, 0600) after the one-time consent.
+    etsy_keystring: str = ""
+    etsy_shared_secret: str = ""
+    etsy_shop_id: str = "63068289"
+    etsy_redirect_uri: str = "https://edgar.truesight.me/etsy/callback"
+    etsy_token_file: str = ""
+
     # Peppered blind index for owner emails (POST /dao/my-trees-hash, KAN-236). MUST be the
     # same secret lineage-assets CI uses to build trees/<token>.json, else this endpoint
     # hands out tokens that match no cache file. Empty -> fail closed (503); never emit a
