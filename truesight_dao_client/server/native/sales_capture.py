@@ -43,7 +43,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, register
+from .base import FlowSpec, IntakeMeta, NativeContext, managed_ledger_key, register
 
 logger = logging.getLogger("dao_protocol.native.sales_capture")
 
@@ -577,12 +577,14 @@ def handle(ctx: NativeContext) -> Plan:
             [{"range": f"{_q(QR_TAB)}!{a1}", "values": [[v]]} for a1, v in plan.qr_cells.items()],
         )
     if plan.stripe_cells:
+        # KAN-335: this tab is protected; only the ledger-manager SA is an editor.
         sheets.batch_update(
             MAIN_LEDGER_ID,
             [
                 {"range": f"{_q(STRIPE_TAB)}!{a1}", "values": [[v]]}
                 for a1, v in plan.stripe_cells.items()
             ],
+            key_path=managed_ledger_key(),
         )
     sheets.batch_update(
         OPS_SHEET_ID,

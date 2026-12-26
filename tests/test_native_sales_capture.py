@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from truesight_dao_client.server.native import sales_capture as sc
-from truesight_dao_client.server.native.base import IntakeMeta, NativeContext
+from truesight_dao_client.server.native.base import LEDGER_WRITER_SA_ENV, IntakeMeta, NativeContext
 
 NOW = datetime(2026, 12, 22, 15, 0, 0, tzinfo=timezone.utc)  # 07:00 in Los Angeles
 QR = "2024OSCAR_20250711_NIBS_11"
@@ -38,6 +38,7 @@ class FakeSheets:
             (sc.MAIN_LEDGER_ID, sc.STRIPE_TAB): [["h"], ["", "", "cs_live_abc"]],
         }
         self.batches = []
+        self.keys = []
         self.appends = []
 
     def _tab(self, sid, a1):
@@ -51,8 +52,9 @@ class FakeSheets:
         self.appends.append((sid, a1, list(row)))
         self._tab(sid, a1).append(list(row))
 
-    def batch_update(self, sid, data):
+    def batch_update(self, sid, data, key_path=None):
         self.batches.append((sid, data))
+        self.keys.append(key_path)
         for d in data:
             tab, rng = d["range"].split("!")
             if tab.strip("'") == sc.SALES_TAB and ":" in rng:
@@ -330,6 +332,26 @@ def test_claim_then_handle_completes_the_stub_in_place(fake):
     sids = [sid for sid, _ in fake.batches]
     assert sids.count(sc.MAIN_LEDGER_ID) == 2  # QR row + Stripe row
     assert sc.open_claims() == []
+
+
+def test_handle_writes_the_stripe_row_with_the_ledger_manager_key(fake, monkeypatch):
+    # KAN-335: the Stripe tab is protected; only the ledger-manager SA may edit it.
+    monkeypatch.setenv(LEDGER_WRITER_SA_ENV, "/keys/ledger.json")
+    meta = _meta(SALE)
+    sc.claim(meta)
+    sc.handle(NativeContext(text=SALE, flow=sc.FLOW, mode="on", dry_run=False, intake=meta))
+    stripe = [
+        k
+        for (sid, data), k in zip(fake.batches, fake.keys)
+        if any(sc.STRIPE_TAB in d["range"] for d in data)
+    ]
+    assert stripe == ["/keys/ledger.json"]
+    others = [
+        k
+        for (sid, data), k in zip(fake.batches, fake.keys)
+        if not any(sc.STRIPE_TAB in d["range"] for d in data)
+    ]
+    assert others and all(k is None for k in others)
 
 
 def test_handle_ignored_writes_no_qr_or_stripe_cells(fake):
