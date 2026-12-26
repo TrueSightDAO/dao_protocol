@@ -1033,3 +1033,9 @@ def test_formula_like_donor_text_is_written_as_text(fake):
     ledger = fake.appended_in("TRANSACTIONS")[-1]
     assert ledger[1].startswith("[DONATION MINT]")
     assert ledger[3] == 1  # the +1 Pledge unit stays a NUMBER
+
+
+def test_qr_png_url_points_at_lineage_assets_not_archived_repo():
+    # The label renderer uploads to whatever repo column K names; qr_codes is archived.
+    assert dm.QR_BLOB_BASE == "https://github.com/TrueSightDAO/lineage-assets/blob/main/pngs/"
+    assert "qr_codes" not in dm.QR_BLOB_BASE

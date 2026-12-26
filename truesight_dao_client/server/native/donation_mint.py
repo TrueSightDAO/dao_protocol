@@ -109,7 +109,12 @@ CONTACT_SENTINEL_COL = 22
 SCRIPT_TIMEZONE_ENV = "DAO_PROTOCOL_SCRIPT_TIMEZONE"
 SCRIPT_TIMEZONE_DEFAULT = "America/Bahia"
 
-QR_BLOB_BASE = "https://github.com/TrueSightDAO/qr_codes/blob/main/"
+# Column K must name lineage-assets/pngs/: the label renderer (tokenomics
+# qr-code-batch-webhook.yml) uploads to the repo this URL names, and
+# TrueSightDAO/qr_codes was archived 2026-06-11 (read-only), so the old base made
+# every Edgar-minted batch fail with "Repository was archived" (2026-12-26). Same
+# value as the GAS QR_GEN_TELEGRAM_GITHUB_BLOB_BASE_URL.
+QR_BLOB_BASE = "https://github.com/TrueSightDAO/lineage-assets/blob/main/pngs/"
 
 # Donation Pledge columns, 0-based (DONATION_PLEDGE_HEADERS, :144).
 PLEDGE_WIDTH = 15
