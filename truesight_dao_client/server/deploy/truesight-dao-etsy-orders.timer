@@ -1,0 +1,11 @@
+# KAN-341: sync Etsy orders every 15 minutes.
+[Unit]
+Description=Every 15 min: sync Etsy orders (KAN-341)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

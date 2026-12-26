@@ -1,0 +1,15 @@
+# KAN-341: one pass of the Etsy order sync (run by the .timer of the same name).
+#   sudo cp truesight-dao-etsy-orders.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now truesight-dao-etsy-orders.timer
+
+[Unit]
+Description=TrueSight DAO: sync Etsy orders (KAN-341)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/dao_protocol
+EnvironmentFile=-/home/ubuntu/dao_protocol/.env
+Environment=DAO_PROTOCOL_ENVIRONMENT=production
+ExecStart=/home/ubuntu/dao_protocol/.venv/bin/truesight-dao-sync-etsy-orders
