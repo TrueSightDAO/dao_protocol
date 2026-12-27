@@ -247,7 +247,7 @@ def run(now: float | None = None) -> dict:
             if (current[COL_SHIPPED] if len(current) > COL_SHIPPED else "") != shipped:
                 updates.append({"range": f"{prefix}!M{r}", "values": [[shipped]]})
             continue
-        if not receipt.get("was_paid"):
+        if not (receipt.get("is_paid") or receipt.get("was_paid")):
             continue  # picked up on a later run once Etsy marks it paid
         row = build_row(receipt, synced_at)
         sheets.append_row(OPS_SHEET_ID, f"{prefix}!A:{LAST_COL}", row)

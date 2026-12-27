@@ -17,7 +17,7 @@ def receipt(rid=4294465664, paid=True, shipped=False, created=NOW - 3600, **kw):
         "name": "Luis De Leon",
         "buyer_email": "buyer@example.com",
         "formatted_address": "Luis De Leon\n333 Bronx River RD\nYONKERS, NY 10704\nUnited States",
-        "was_paid": paid,
+        "is_paid": paid,
         "is_shipped": shipped,
         "created_timestamp": created,
         "subtotal": {"amount": 3000, "divisor": 100, "currency_code": "USD"},
@@ -239,7 +239,7 @@ def test_run_empty_tab_gets_header(monkeypatch, fs, mail):
 
 
 def test_run_skips_receipt_without_id(monkeypatch, fs, mail):
-    _receipts(monkeypatch, [{"was_paid": True}])
+    _receipts(monkeypatch, [{"is_paid": True}])
     assert eo.run(now=NOW)["new"] == 0
 
 
@@ -275,3 +275,17 @@ def test_run_defaults_now_and_main(monkeypatch, fs, mail, capsys):
     out = capsys.readouterr().out
     assert "'new': 0" in out and "'pushed': 0" in out
     assert seen["min"] > NOW - eo.LOOKBACK_S - 10**8
+
+
+def test_run_accepts_older_was_paid_field(monkeypatch, fs, mail):
+    # Live receipts carry ``is_paid``; ``was_paid`` is the older name and still counts.
+    r = receipt()
+    del r["is_paid"]
+    r["was_paid"] = True
+    _receipts(monkeypatch, [r])
+    assert eo.run(now=NOW)["new"] == 1
+
+
+def test_run_skips_unpaid(monkeypatch, fs, mail):
+    _receipts(monkeypatch, [receipt(paid=False)])
+    assert eo.run(now=NOW)["new"] == 0
