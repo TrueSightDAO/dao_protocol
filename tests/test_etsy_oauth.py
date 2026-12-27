@@ -80,7 +80,13 @@ def test_start_consent_writes_private_pending_and_builds_url(env):
     assert q["state"] == pending["state"]
     assert q["code_challenge"] == etsy.code_challenge(pending["code_verifier"])
     assert q["code_challenge_method"] == "S256"
-    assert set(q["scope"].split()) >= {"transactions_r", "transactions_w", "email_r"}
+    assert set(q["scope"].split()) >= {
+        "transactions_r",
+        "transactions_w",
+        "email_r",
+        "shops_w",
+        "listings_w",
+    }
     assert stat.S_IMODE(os.stat(etsy.pending_path()).st_mode) == 0o600
     assert stat.S_IMODE(os.stat(etsy.pending_path().parent).st_mode) == 0o700
     # The shared secret never goes into the consent URL.
