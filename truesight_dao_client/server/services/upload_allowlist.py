@@ -16,7 +16,9 @@ This module is the destination gate. A destination is accepted only when ALL of:
   not try to escape it (``..``, a leading ``/``, a backslash or an empty segment is refused);
 * the file extension is on the rule's allowlist: media and documents only, so no
   executable/interpretable content (``.html``, ``.js``, ``.css``, ``.svg``, ``.yml``,
-  ``.py``, ``.gs``, ``.sh``, ``.json``) can be planted even inside an allowed prefix;
+  ``.py``, ``.gs``, ``.sh``, ``.json``) can be planted even inside an allowed prefix --
+  the one exception is a rule's ``suffixes``: a specific multi-dot name suffix, currently
+  only ``<id>.layers.json`` inside a signer's own design folder;
 * where the path is per-person (``agroverse-designs/designs/<folder>/...``) the folder must
   be ``sha256(verified ACTIVE signer email)`` -- the KAN-327 rule, restated here so the
   gate lives in one place.
@@ -58,6 +60,12 @@ class UploadRule:
     branches: tuple[str, ...] = ("main",)
     # True when the first path segment under the prefix is sha256(signer email).
     signer_folder: bool = False
+    # Specific multi-dot name suffixes this rule allows on top of `extensions` (e.g. the
+    # white-label studio's "<id>.layers.json"). Narrower than an extension: the whole
+    # suffix has to match, so a lone ".json" is still refused.
+    suffixes: tuple[str, ...] = ()
+    # True when files must sit at the repo root -- no "/" anywhere in the path.
+    root_only: bool = False
 
 
 RULES: tuple[UploadRule, ...] = (
@@ -77,7 +85,21 @@ RULES: tuple[UploadRule, ...] = (
     # SunMint tree planting photos.
     UploadRule("sunmint", ("images/",), _MEDIA),
     # Customer designs: one folder per customer, bound to the verified signer (KAN-327).
-    UploadRule("agroverse-designs", ("designs/",), _MEDIA, signer_folder=True),
+    # The white-label studio (js/white-label.js) saves a trio per design -- <id>.png,
+    # <id>.bg.png and <id>.layers.json -- and the gallery / "Edit a copy" / reorder flows
+    # all read the layers file back. The repo is private and not served by Pages, so a
+    # JSON file there cannot execute.
+    UploadRule(
+        "agroverse-designs",
+        ("designs/",),
+        _MEDIA,
+        signer_folder=True,
+        suffixes=(".layers.json",),
+    ),
+    # [NOTARIZATION EVENT] (dapp/notarize.html): the notarized document lands at the ROOT
+    # of this repo as <YYYYMMDDHHMMSS>_<contributor>_<filename>. There are no subfolders,
+    # so a path containing "/" is refused.
+    UploadRule("notarizations", ("",), _MEDIA | _DOCS, root_only=True),
 )
 
 
@@ -107,6 +129,15 @@ def _extension(path: str) -> str:
     return ("." + name.rsplit(".", 1)[1]).lower() if "." in name else ""
 
 
+def _extension_allowed(rule: UploadRule, path: str) -> bool:
+    """Is the path's name on the rule's extension list, or one of its named suffixes?"""
+    if _extension(path) in rule.extensions:
+        return True
+    name = path.rsplit("/", 1)[-1].lower()
+    # Something must precede the suffix: a bare ".layers.json" is not a design id.
+    return any(name.endswith(sfx) and len(name) > len(sfx) for sfx in rule.suffixes)
+
+
 def check_destination(
     owner: str | None,
     repo: str | None,
@@ -130,8 +161,10 @@ def check_destination(
     prefix = next((p for p in rule.prefixes if cleaned.startswith(p)), None)
     if prefix is None:
         return False, f"path {cleaned!r} is outside {rule.repo}'s prefixes {rule.prefixes}"
-    ext = _extension(cleaned)
-    if ext not in rule.extensions:
+    if rule.root_only and "/" in cleaned:
+        return False, f"{rule.repo} only accepts files at the repo root, not {cleaned!r}"
+    if not _extension_allowed(rule, cleaned):
+        ext = _extension(cleaned)
         return False, f"extension {ext or '(none)'} is not allowed in {rule.repo}"
     if rule.signer_folder:
         folder = cleaned[len(prefix) :].split("/", 1)[0]
