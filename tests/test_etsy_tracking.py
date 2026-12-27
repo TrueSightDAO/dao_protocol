@@ -19,9 +19,11 @@ def order(
     ordered="2026-12-26 21:02:00",
     shipped="No",
     pushed="",
+    name="",
 ):
     r = [""] * len(eo.HEADERS)
     r[eo.COL_RECEIPT] = rid
+    r[et.COL_NAME] = name
     r[et.COL_ORDERED] = ordered
     r[eo.COL_EMAIL] = email
     r[eo.COL_SHIPPED] = shipped
@@ -36,8 +38,10 @@ def sale(
     date="20261226",
     status="ACCOUNTED",
     buyer_email="",
+    buyer_name="",
 ):
     r = [""] * 20
+    r[se.COL_BUYER_NAME] = buyer_name
     r[se.COL_OWNER_EMAIL] = email
     r[se.COL_BUYER_EMAIL] = buyer_email
     r[se.COL_TRACKING] = tracking
@@ -116,6 +120,36 @@ def test_plan_two_tracking_numbers_is_ambiguous():
 
 def test_plan_two_open_orders_same_email_is_ambiguous():
     pushes, amb = et.plan(OH + [order(rid="1"), order(rid="2")], SH + [sale()])
+    assert pushes == [] and amb == ["1", "2"]
+
+
+def test_plan_without_email_matches_on_buyer_name():
+    # Etsy's API withholds buyer_email; the name on the order is the key then.
+    pushes, amb = et.plan(
+        OH + [order(email="", name="Luis  De Leon")], SH + [sale(buyer_name="luis de leon")]
+    )
+    assert amb == [] and [p["receipt_id"] for p in pushes] == ["4294465664"]
+
+
+@pytest.mark.parametrize(
+    "o,s",
+    [
+        (order(email="", name=""), sale(buyer_name="Luis De Leon")),
+        (order(email="", name="Luis De Leon"), sale(buyer_name="Someone Else")),
+        (order(email="", name="Luis De Leon"), sale(buyer_name="")),
+        # an order with an email is never matched on name alone
+        (order(name="Luis De Leon"), sale(email="x@y.com", buyer_name="Luis De Leon")),
+    ],
+)
+def test_plan_name_no_push(o, s):
+    assert et.plan(OH + [o], SH + [s]) == ([], [])
+
+
+def test_plan_two_open_orders_same_name_is_ambiguous():
+    pushes, amb = et.plan(
+        OH + [order(rid="1", email="", name="Ana"), order(rid="2", email="", name="ana")],
+        SH + [sale(buyer_name="Ana")],
+    )
     assert pushes == [] and amb == ["1", "2"]
 
 
