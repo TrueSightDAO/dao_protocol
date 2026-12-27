@@ -45,7 +45,15 @@ logger = logging.getLogger("dao_protocol.etsy")
 API_BASE = "https://openapi.etsy.com/v3"
 AUTH_URL = "https://www.etsy.com/oauth/connect"
 TOKEN_URL = "https://api.etsy.com/v3/public/oauth/token"
-SCOPES = ("transactions_r", "transactions_w", "shops_r", "email_r", "listings_r")
+SCOPES = (
+    "transactions_r",
+    "transactions_w",
+    "shops_r",
+    "shops_w",  # shop announcement, sale message, title (Gary 2026-12-27)
+    "email_r",
+    "listings_r",
+    "listings_w",
+)
 
 # Refresh this long before the access token's own expiry.
 REFRESH_MARGIN_S = 300
