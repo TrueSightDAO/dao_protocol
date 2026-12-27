@@ -270,3 +270,38 @@ def auth_link_main() -> None:
         "\nOpen this link as the AgroverseCacao shop owner and click Allow. "
         f"Etsy returns to {get_settings().etsy_redirect_uri}. The link expires in 14 days."
     )
+
+
+def api_main(argv: list[str] | None = None) -> None:
+    """Console script ``truesight-dao-etsy-api``: read-only Etsy API calls for analytics.
+
+    Envoy and Sophia run it over SSH on Edgar (``ssh dao_protocol truesight-dao-etsy-api
+    /application/shops/{shop_id}/receipts limit=25``) rather than holding copies of the
+    token: Etsy rotates the refresh token on every refresh, so a second copy would break the
+    first one at its next refresh. Only GET is allowed; ``{shop_id}`` is filled in. Prints
+    the JSON response. Responses can hold buyer names and addresses: keep them internal.
+    """
+    import argparse
+    import json
+    import sys
+
+    ap = argparse.ArgumentParser(prog="truesight-dao-etsy-api", description=api_main.__doc__)
+    ap.add_argument("path", help="API path under /application/, e.g. /application/shops/{shop_id}")
+    ap.add_argument("params", nargs="*", help="query parameters as key=value")
+    args = ap.parse_args(argv)
+    path = args.path.replace("{shop_id}", shop_id())
+    if not path.startswith("/application/") or ".." in path or "?" in path:
+        ap.error("path must start with /application/ (put query parameters after it as key=value)")
+    params = {}
+    for kv in args.params:
+        key, sep, value = kv.partition("=")
+        if not sep or not key:
+            ap.error(f"bad parameter {kv!r}: use key=value")
+        params[key] = value
+    try:
+        data = get(path, params or None)
+    except EtsyError as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(1) from None
+    json.dump(data, sys.stdout, indent=2)
+    print()
