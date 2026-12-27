@@ -16,6 +16,7 @@ from email.utils import parsedate_to_datetime
 import requests
 
 from ..config import get_settings
+from . import upload_allowlist
 
 logger = logging.getLogger("dao_protocol.github_upload")
 _URL_RE = re.compile(r"https://github\.com/([^/]+)/([^/]+)/(?:blob|tree)/([^/]+)/(.+)")
@@ -75,7 +76,13 @@ def _event_type(text: str) -> str:
     return "file"
 
 
-def upload_if_referenced(text: str, file_bytes: bytes | None, filename: str | None = None) -> bool:
+def upload_if_referenced(
+    text: str,
+    file_bytes: bytes | None,
+    filename: str | None = None,
+    *,
+    signer_email: str | None = None,
+) -> bool:
     pat = get_settings().github_pat
     if not pat or not file_bytes:
         return False
@@ -84,10 +91,22 @@ def upload_if_referenced(text: str, file_bytes: bytes | None, filename: str | No
         return False
     owner, repo, branch, path = m.group(1), m.group(2), m.group(3), m.group(4).strip()
     path = path.split("?")[0].split("#")[0]
+    # KAN-336: the destination must be on the allowlist, bound to the verified signer.
+    allowed, reason = upload_allowlist.check_destination(owner, repo, branch, path, signer_email)
+    if not allowed:
+        logger.warning(
+            "github upload REFUSED (KAN-336) %s/%s@%s:%s: %s", owner, repo, branch, path, reason
+        )
+        return False
     return _put_file(pat, owner, repo, branch, path, file_bytes, filename, text)
 
 
-def upload_all_if_referenced(text: str, files: list[tuple[str | None, bytes]]) -> bool:
+def upload_all_if_referenced(
+    text: str,
+    files: list[tuple[str | None, bytes]],
+    *,
+    signer_email: str | None = None,
+) -> bool:
     """Contract A (ordered pairing) for multi-file submissions.
 
     ``files`` is an ordered list of ``(filename, bytes)``. Each file is uploaded
@@ -105,6 +124,29 @@ def upload_all_if_referenced(text: str, files: list[tuple[str | None, bytes]]) -
     matches = list(_URL_RE.finditer(text or ""))
     if not matches:
         return False
+    # KAN-336: validate EVERY destination before writing any of them. A batch is
+    # all-or-nothing, so one refused URL never leaves the earlier files half-written.
+    for idx, (_filename, _bytes) in enumerate(files):
+        if idx >= len(matches):
+            break  # the size-mismatch branch of the loop below reports this
+        _m = matches[idx]
+        _path = _m.group(4).strip().split("?")[0].split("#")[0]
+        _allowed, _reason = upload_allowlist.check_destination(
+            _m.group(1), _m.group(2), _m.group(3), _path, signer_email
+        )
+        if not _allowed:
+            logger.warning(
+                "github upload REFUSED (KAN-336) attachment #%d (%s) -> %s/%s@%s:%s: %s",
+                idx + 1,
+                _filename,
+                _m.group(1),
+                _m.group(2),
+                _m.group(3),
+                _path,
+                _reason,
+            )
+            return False
+
     ok = True
     for idx, (filename, file_bytes) in enumerate(files):
         if not file_bytes:

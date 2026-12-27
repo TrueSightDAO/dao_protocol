@@ -76,7 +76,10 @@ def test_github_upload_creates_when_404(monkeypatch):
     monkeypatch.setattr(github_upload.requests, "put",
                         lambda *a, **k: put_called.update(body=k.get("json")) or SimpleNamespace(status_code=201))
     text = "Receipt at https://github.com/TrueSightDAO/.github/blob/main/assets/r.pdf"
-    assert github_upload.upload_if_referenced(text, b"PDFBYTES") is True
+    assert (
+        github_upload.upload_if_referenced(text, b"PDFBYTES", signer_email="ada@example.com")
+        is True
+    )
     assert put_called["body"]["branch"] == "main"
 
 
@@ -84,7 +87,7 @@ def test_github_upload_exists_when_200(monkeypatch):
     monkeypatch.setattr(github_upload, "get_settings", lambda: _settings_pat())
     monkeypatch.setattr(github_upload.requests, "get", lambda *a, **k: SimpleNamespace(status_code=200))
     text = "https://github.com/TrueSightDAO/.github/blob/main/assets/r.pdf"
-    assert github_upload.upload_if_referenced(text, b"x") is True
+    assert github_upload.upload_if_referenced(text, b"x", signer_email="ada@example.com") is True
 
 
 def test_github_upload_no_url_or_pat(monkeypatch):
@@ -97,7 +100,9 @@ def test_github_upload_no_url_or_pat(monkeypatch):
 # --- /dao route attachment wiring ---
 def test_dao_attachment_sets_flag(monkeypatch):
     monkeypatch.setattr(telegram_raw_log, "add_record", lambda *a, **k: True)
-    monkeypatch.setattr(dao.github_upload, "upload_if_referenced", lambda text, b, fn=None: True)
+    monkeypatch.setattr(
+        dao.github_upload, "upload_if_referenced", lambda text, b, fn=None, **k: True
+    )
     r = client.post("/dao/submit_contribution",
                     data={"text": "see https://github.com/TrueSightDAO/.github/blob/main/assets/x.pdf"},
                     files={"attachment": ("x.pdf", b"bytes", "application/pdf")})
