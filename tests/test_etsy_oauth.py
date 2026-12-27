@@ -277,3 +277,55 @@ def test_missing_keystring_refuses_consent(env, monkeypatch):
     get_settings.cache_clear()
     with pytest.raises(etsy.EtsyError, match="KEYSTRING"):
         etsy.start_consent()
+
+
+# -- truesight-dao-etsy-api (read-only, shared by Envoy and Sophia over SSH) ---------------
+
+
+@pytest.fixture
+def gets(monkeypatch):
+    calls = []
+
+    def fake_get(path, params=None, auth=True):
+        calls.append((path, params))
+        if path.endswith("/boom"):
+            raise etsy.EtsyError("Etsy GET failed: HTTP 404")
+        return {"count": 1, "results": [{"receipt_id": 1}]}
+
+    monkeypatch.setattr(etsy, "get", fake_get)
+    return calls
+
+
+def test_api_main_fills_shop_id_and_params(env, gets, capsys):
+    etsy.api_main(["/application/shops/{shop_id}/receipts", "limit=2", "offset=0"])
+    assert gets == [
+        (f"/application/shops/{etsy.shop_id()}/receipts", {"limit": "2", "offset": "0"})
+    ]
+    assert json.loads(capsys.readouterr().out)["count"] == 1
+
+
+def test_api_main_without_params(env, gets, capsys):
+    etsy.api_main(["/application/shops/{shop_id}"])
+    assert gets[0][1] is None
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/v3/public/oauth/token"],
+        ["/application/../public/oauth/token"],
+        ["/application/shops/1/receipts?limit=1"],
+        ["/application/shops/1", "limit"],
+        ["/application/shops/1", "=1"],
+    ],
+)
+def test_api_main_refuses(env, gets, argv):
+    with pytest.raises(SystemExit) as e:
+        etsy.api_main(argv)
+    assert e.value.code == 2 and gets == []
+
+
+def test_api_main_reports_etsy_error(env, gets, capsys):
+    with pytest.raises(SystemExit) as e:
+        etsy.api_main(["/application/boom"])
+    assert e.value.code == 1 and "HTTP 404" in capsys.readouterr().err
