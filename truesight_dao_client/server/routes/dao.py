@@ -928,11 +928,21 @@ async def submit_contribution(request: Request, background: BackgroundTasks) -> 
                 pass
     if not _design_upload_allowed(text, verification_result):
         _parts = []  # KAN-327: a design PNG may only land in the signer's own folder
+    # KAN-336: the upload destination is gated on an allowlist bound to the
+    # signature-VERIFIED ACTIVE signer -- never a name or email typed in the message.
+    _upload_signer = _resolve_submitter(verification_result) if _parts else None
+    _signer_email = (
+        _upload_signer.email if _upload_signer is not None and _upload_signer.email else None
+    )
     if len(_parts) == 1:
         # unchanged single-file path (keeps existing behaviour + monkeypatch seam)
-        file_uploaded = github_upload.upload_if_referenced(text, _parts[0][1], _parts[0][0])
+        file_uploaded = github_upload.upload_if_referenced(
+            text, _parts[0][1], _parts[0][0], signer_email=_signer_email
+        )
     elif len(_parts) > 1:
-        file_uploaded = github_upload.upload_all_if_referenced(text, _parts)
+        file_uploaded = github_upload.upload_all_if_referenced(
+            text, _parts, signer_email=_signer_email
+        )
 
     # --- design JSON for [DESIGN UPLOAD EVENT] ---
     if signature_verification == "success" and "[DESIGN UPLOAD EVENT]" in text and file_uploaded:

@@ -294,7 +294,9 @@ def test_upload_guard(signer):
 def test_submit_route_uploads_only_into_the_signers_folder(monkeypatch, signer, folder, expected):
     uploads = []
     monkeypatch.setattr(dao_routes.verify, "verify", lambda t: {"success": True, "public_key": "K"})
-    monkeypatch.setattr(github_upload, "upload_if_referenced", lambda *a: uploads.append(a) or True)
+    monkeypatch.setattr(
+        github_upload, "upload_if_referenced", lambda *a, **k: uploads.append(a) or True
+    )
     monkeypatch.setattr(dao_routes.telegram_raw_log, "add_record", lambda *a, **k: None)
     monkeypatch.setattr(dao_routes, "_dispatch_verified", lambda *a, **k: None)
     monkeypatch.setattr(dao_routes.sigs, "find_by_public_key", lambda pk: None)

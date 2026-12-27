@@ -52,7 +52,7 @@ def test_ordered_pairing_uploads_k_to_kth_url(monkeypatch):
         "Destination B: https://github.com/TrueSightDAO/.github/blob/main/assets/fbn.jpg"
     )
     files = [("pix.jpg", b"ONE"), ("fbn.jpg", b"TWO")]
-    assert github_upload.upload_all_if_referenced(text, files) is True
+    assert github_upload.upload_all_if_referenced(text, files, signer_email="ada@example.com") is True
     assert seen[0].endswith("/contents/assets/pix.jpg")
     assert seen[1].endswith("/contents/assets/fbn.jpg")
 
@@ -69,7 +69,12 @@ def test_single_file_single_url_back_compat(monkeypatch):
         lambda url, **k: seen.append(url) or SimpleNamespace(status_code=201),
     )
     text = "x https://github.com/TrueSightDAO/.github/blob/main/assets/only.pdf"
-    assert github_upload.upload_all_if_referenced(text, [("only.pdf", b"B")]) is True
+    assert (
+        github_upload.upload_all_if_referenced(
+            text, [("only.pdf", b"B")], signer_email="ada@example.com"
+        )
+        is True
+    )
     assert seen == [
         "https://api.github.com/repos/TrueSightDAO/.github/contents/assets/only.pdf"
     ]
@@ -107,7 +112,7 @@ def test_no_url_or_pat_is_false(monkeypatch):
 
 def test_route_single_attachment_unchanged(monkeypatch):
     monkeypatch.setattr(
-        github_upload, "upload_if_referenced", lambda text, b, fn=None: True
+        github_upload, "upload_if_referenced", lambda text, b, fn=None, **k: True
     )
     r = client.post(
         "/dao/submit_contribution",
@@ -128,7 +133,7 @@ def test_route_multi_attachment_uses_ordered_uploader(monkeypatch):
     )
     captured = {}
 
-    def _fake_all(text, files):
+    def _fake_all(text, files, **k):
         captured["files"] = files
         return True
 
