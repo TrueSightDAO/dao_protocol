@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from ..certificates import tree_certificate
 from ..services import tree_planted_notification as tree_mail
 from ..sheets import base as sheets
+from . import tree_planting
 from .base import FlowSpec, IntakeMeta, NativeContext, register, managed_ledger_key
 
 logger = logging.getLogger("dao_protocol.native.tree_planting_link")
@@ -463,6 +464,7 @@ class Plan:
     guardian_name: str = ""
     notified: dict[str, str] = field(default_factory=dict)
     certificate: dict[str, object] = field(default_factory=dict)
+    map_refresh: bool | None = None  # tree-index rebuild ping result; None = not needed
 
 
 def _refuse(plan: Plan, reason: str) -> Plan:
@@ -826,6 +828,7 @@ def handle(ctx: NativeContext) -> Plan:
         _complete_tracking(ctx.intake, plan)
     _send_notifications(plan)
     _issue_certificate(plan)
+    _refresh_map(plan)
     for refusal in plan.refused:
         logger.info("tree_planting_link: %s REFUSED -- %s", plan.qr_code, refusal)
     return plan
@@ -839,6 +842,18 @@ def _issue_certificate(plan: Plan) -> None:
         return
     plan.certificate = tree_certificate.issue_for_qr(plan.qr_code, sync_always=True)
     logger.info("tree_planting_link: %s certificate %s", plan.qr_code, plan.certificate)
+
+
+def _refresh_map(plan: Plan) -> None:
+    """A link or reject changed a SunMint row's status: ask sunmint to rebuild
+    trees/index.geojson now, so the impact map (truesight.me/sunmint.html?qr=<qr>) shows
+    the tree's new status and QR the same minute instead of after the daily rebuild.
+    The GAS this replaced pinged on every event; the native port only pinged on planting.
+    Best-effort: ping_tree_index_rebuild never raises."""
+    if not plan.sunmint_cells:
+        return
+    plan.map_refresh = tree_planting.ping_tree_index_rebuild()
+    logger.info("tree_planting_link: %s tree-index rebuild ping %s", plan.qr_code, plan.map_refresh)
 
 
 def _send_notifications(plan: Plan) -> None:

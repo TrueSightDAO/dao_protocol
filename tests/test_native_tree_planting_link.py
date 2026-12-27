@@ -175,6 +175,19 @@ def mail(monkeypatch):
     return spy
 
 
+@pytest.fixture(autouse=True)
+def map_pings(monkeypatch):
+    """Stands in for tree_planting.ping_tree_index_rebuild; counts the pings."""
+    calls: list[int] = []
+
+    def ping():
+        calls.append(1)
+        return True
+
+    monkeypatch.setattr(tpl.tree_planting, "ping_tree_index_rebuild", ping)
+    return calls
+
+
 @pytest.fixture
 def fake(monkeypatch):
     f = build()
@@ -1089,3 +1102,23 @@ def test_the_qr_ledger_leg_uses_the_ledger_writer_key(fake, monkeypatch):
     )
     tpl._write_legs(plan)
     assert fake.keys == [(tpl.TRANSACTIONS_TAB, "/keys/ledger-manager.json")]
+
+
+def test_handle_on_tree_link_pings_the_map_rebuild(fake, map_pings):
+    """The impact map must show a new link right away, not after the daily rebuild
+    (QR 2025_20261025_6, 2026-12-27: linked 22:04, map still NEW until the next day)."""
+    plan = tpl.handle(ctx(link_text(), dry_run=False, intake=None))
+    assert plan.outcome == "LINKED" and plan.sunmint_cells
+    assert map_pings == [1] and plan.map_refresh is True
+
+
+def test_handle_on_reject_pings_the_map_rebuild(fake, map_pings):
+    plan = tpl.handle(ctx(link_text(tag=tpl.REJECT_TAG, reason="replanted"), dry_run=False, intake=None))
+    assert plan.outcome == "REJECTED" and map_pings == [1]
+
+
+def test_plot_link_dry_run_and_refusals_do_not_ping(fake, map_pings):
+    tpl.handle(ctx(link_text(msg="", plot="PLOT-1"), dry_run=False, intake=None))
+    tpl.handle(ctx(link_text()))
+    tpl.handle(ctx(link_text(qr="NO_SUCH_QR"), dry_run=False, intake=None))
+    assert map_pings == []
