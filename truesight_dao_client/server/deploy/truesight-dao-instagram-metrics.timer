@@ -1,0 +1,10 @@
+# KAN-361: refresh Instagram stats once a day (14:00 UTC = 06:00 Pacific).
+[Unit]
+Description=Daily: Instagram stats into Published Content Index (KAN-361)
+
+[Timer]
+OnCalendar=*-*-* 14:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

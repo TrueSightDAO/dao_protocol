@@ -1,0 +1,15 @@
+# KAN-361: one pass of the Instagram stats sync (run by the .timer of the same name).
+#   sudo cp truesight-dao-instagram-metrics.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now truesight-dao-instagram-metrics.timer
+
+[Unit]
+Description=TrueSight DAO: Instagram stats into Published Content Index (KAN-361)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/dao_protocol
+EnvironmentFile=-/home/ubuntu/dao_protocol/.env
+Environment=DAO_PROTOCOL_ENVIRONMENT=production
+ExecStart=/home/ubuntu/dao_protocol/.venv/bin/truesight-dao-sync-instagram-metrics

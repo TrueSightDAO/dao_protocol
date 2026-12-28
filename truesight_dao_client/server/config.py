@@ -47,6 +47,8 @@ _SA_FILENAMES = {
     "google_sa_json_qr_sales": "agroverse_qr_code_gdrive_key.json",
     # KAN-274: Gmail OAuth (authorized-user) token the order notification sends with.
     "gmail_token_json": "admin_gmail_token.json",
+    # KAN-361: custodian SA of the Content Marketing Schedule sheet (Published Content Index).
+    "google_sa_json_content": "agroverse_ledger_manager_gdrive_key.json",
 }
 
 
@@ -114,6 +116,7 @@ class Settings(BaseSettings):
     google_sa_json: str = ""
     google_sa_json_qr_lookup: str = ""
     google_sa_json_qr_sales: str = ""
+    google_sa_json_content: str = ""
 
     # EasyPost API key for USPS shipping rate quotes (PR4). NOT hardcoded — set
     # DAO_PROTOCOL_EASYPOST_API_KEY in the box's .env (gitignored). Empty → rate calc returns [].
@@ -204,6 +207,17 @@ class Settings(BaseSettings):
     etsy_shop_id: str = "63068289"
     etsy_redirect_uri: str = "https://edgar.truesight.me/etsy/callback"
     etsy_token_file: str = ""
+
+    # KAN-361: Instagram Graph API (Facebook-login flavour) for @agroverse.shop. The token is
+    # a never-expiring System User token ("content-engine" in the Agroverse business
+    # portfolio, app "Agroverse Content Engine"); also kept in Sophia's vault as
+    # INSTAGRAM_FACEBOOK_PAGE_API. Never logged.
+    instagram_token: str = ""
+    instagram_user_id: str = "17841461769445287"  # @agroverse.shop (IG business account)
+    instagram_catalog_id: str = "1714757439459452"  # "Agroverse Shop Products"
+    instagram_graph_version: str = "v23.0"
+    # Added as Collaborator on every post unless the caller opts out (KAN-361 goal).
+    instagram_default_collaborators: str = "garyjob"
 
     # KAN-339: shipped email for non-Stripe sales (jobs/shipped_emails.py). The job does
     # nothing until ``shipped_email_since`` (YYYYMMDD) is set: only sales on or after it
