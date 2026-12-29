@@ -542,6 +542,7 @@ def _write_currencies(plan: Plan) -> int:
         MAIN_LEDGER_ID,
         f"'{CURRENCIES_TAB}'!A:B",
         [[r["currency"], "" if r["cost"] is None else r["cost"]] for r in plan.currency_rows],
+        key_path=get_settings().google_sa_json_ledger,
     )
     landed = sheets.appended_rows(resp)
     if len(landed) != len(plan.currency_rows):
@@ -552,13 +553,18 @@ def _write_currencies(plan: Plan) -> int:
             {"range": f"'{CURRENCIES_TAB}'!N{row}:O{row}", "values": [[r["raw"], r["url"]]]}
             for row, r in zip(landed, plan.currency_rows)
         ],
+        key_path=get_settings().google_sa_json_ledger,
     )
     values = sheets.get_values(MAIN_LEDGER_ID, f"'{CURRENCIES_TAB}'!A1:ZZ") or []
     last_row = len(values)
     last_col = max([len(r) for r in values] + [COST_COL, RAW_COL, COMP_URL_COL, 1])
     if last_row >= 2:
         sheets.sort_range(
-            MAIN_LEDGER_ID, CURRENCIES_TAB, end_row_index=last_row, end_column_index=last_col
+            MAIN_LEDGER_ID,
+            CURRENCIES_TAB,
+            end_row_index=last_row,
+            end_column_index=last_col,
+            key_path=get_settings().google_sa_json_ledger,
         )
     return len(landed)
 
