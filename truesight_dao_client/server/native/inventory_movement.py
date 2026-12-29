@@ -59,7 +59,7 @@ from datetime import datetime, timezone
 import requests
 
 from ..sheets import base as sheets
-from .base import FlowSpec, IntakeMeta, NativeContext, register
+from .base import FlowSpec, IntakeMeta, NativeContext, managed_ledger_key, register
 
 logger = logging.getLogger("dao_protocol.native.inventory_movement")
 
@@ -1054,9 +1054,22 @@ def _allowed_values(spreadsheet_id: str, rule: dict, fallback_range: str) -> set
         inline = {v for v in values if v}
         return inline or None
     allowed = set(
-        sheets.named_range_values(spreadsheet_id, values[0] if values else fallback_range)
+        sheets.named_range_values(
+            spreadsheet_id,
+            values[0] if values else fallback_range,
+            key_path=_ledger_key(spreadsheet_id),
+        )
     )
     return allowed or None
+
+
+def _ledger_key(spreadsheet_id: str) -> str | None:
+    """Key for reading/writing a target ledger (KAN-285, as in #265).
+
+    Edgar's default SA can edit only MAIN and AGL16; every other managed ledger is
+    written through the agroverse-ledger-manager key. MAIN keeps the default SA.
+    """
+    return None if spreadsheet_id == MAIN_LEDGER_ID else managed_ledger_key()
 
 
 def _leg_validation_refusal(spreadsheet_id: str, sheet_name: str, legs: list[list]) -> str:
@@ -1073,7 +1086,9 @@ def _leg_validation_refusal(spreadsheet_id: str, sheet_name: str, legs: list[lis
       refusal;
     * a rule whose allowed values cannot be determined is not a refusal either.
     """
-    rules = sheets.data_validations(spreadsheet_id, sheet_name)
+    rules = sheets.data_validations(
+        spreadsheet_id, sheet_name, key_path=_ledger_key(spreadsheet_id)
+    )
     for column, range_name in VALIDATED_LEG_COLUMNS:
         rule = rules.get(column)
         if not rule or not rule.get("strict"):
@@ -1100,7 +1115,12 @@ def _append_leg(plan: LedgerRow, leg: list) -> int:
     ``values.append`` with INSERT_ROWS is atomic and the returned ``updatedRange``
     tells us where the row actually landed.
     """
-    result = sheets.append_row_raw(plan.spreadsheet_id, f"{_q(plan.sheet_name)}!A:F", leg)
+    result = sheets.append_row_raw(
+        plan.spreadsheet_id,
+        f"{_q(plan.sheet_name)}!A:F",
+        leg,
+        key_path=_ledger_key(plan.spreadsheet_id),
+    )
     logger.info(
         "inventory_movement: appended leg into %s -> %s",
         plan.sheet_name,

@@ -151,7 +151,7 @@ class FakeSheets:
             return self.chat
         raise AssertionError(rng)
 
-    def append_row_raw(self, sid, rng, row):
+    def append_row_raw(self, sid, rng, row, key_path=None):
         """Append and return a real ``updatedRange`` -- col O is built from it.
 
         A leg goes to whichever ledger tab it names, not to the Inventory
@@ -208,10 +208,10 @@ class FakeSheets:
             d["range"].split("!")[1]: d["values"][0][0] for _, data in self.updates for d in data
         }
 
-    def data_validations(self, sid, sheet_name):
+    def data_validations(self, sid, sheet_name, key_path=None):
         return dict(self.validations.get(sheet_name, {}))
 
-    def named_range_values(self, sid, name):
+    def named_range_values(self, sid, name, key_path=None):
         return list(self.named_ranges.get(name, []))
 
 
@@ -521,7 +521,7 @@ class FakeBook:
             return [[row[14] if len(row) > 14 else ""]]
         return rows
 
-    def append_row_raw(self, sid, rng, row):
+    def append_row_raw(self, sid, rng, row, key_path=None):
         """Append and return the real ``updatedRange`` -- col O depends on it.
 
         Not a stamp, so it is deliberately absent from ``updates``.
@@ -562,10 +562,10 @@ class FakeBook:
             for d in data
         }
 
-    def data_validations(self, sid, sheet_name):
+    def data_validations(self, sid, sheet_name, key_path=None):
         return dict(self.validations.get(sheet_name, {}))
 
-    def named_range_values(self, sid, name):
+    def named_range_values(self, sid, name, key_path=None):
         return list(self.named_ranges.get(name, []))
 
 
@@ -987,11 +987,11 @@ def _boom_on(book, nth):
     real = book.append_row_raw
     calls = {"n": 0}
 
-    def wrapper(sid, rng, row):
+    def wrapper(sid, rng, row, key_path=None):
         calls["n"] += 1
         if calls["n"] == nth:
             raise RuntimeError("Sheets API 503")
-        return real(sid, rng, row)
+        return real(sid, rng, row, key_path=key_path)
 
     book.append_row_raw = wrapper
     return calls
@@ -1659,3 +1659,48 @@ def test_qr_shortcut_agl4_and_misses_go_offchain():
     assert (
         im.resolve_qr_shortcut("https://agroverse.shop/agl8", None).ledger_name == im.OFFCHAIN_NAME
     )
+
+
+# --- KAN-285: managed-ledger I/O goes through the ledger-manager key ------------
+
+
+def test_ledger_key_uses_ledger_manager_for_managed_ledgers_only(monkeypatch):
+    monkeypatch.setenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON", "/keys/ledger-manager.json")
+    assert im._ledger_key("AGL8-SHEET") == "/keys/ledger-manager.json"
+    assert im._ledger_key(im.MAIN_LEDGER_ID) is None
+    monkeypatch.delenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON")
+    assert im._ledger_key("AGL8-SHEET") is None
+
+
+def test_managed_ledger_append_and_validation_read_use_ledger_manager_key(monkeypatch):
+    monkeypatch.setenv("DAO_PROTOCOL_CFR_PROGRAM_SA_JSON", "/keys/ledger-manager.json")
+    seen = []
+
+    def data_validations(sid, sheet_name, key_path=None):
+        seen.append(("validations", sid, key_path))
+        return {}
+
+    def append_row_raw(sid, rng, row, key_path=None):
+        seen.append(("append", sid, key_path))
+        return {"updatedRange": "'Transactions'!A10:F10"}
+
+    monkeypatch.setattr(im.sheets, "data_validations", data_validations)
+    monkeypatch.setattr(im.sheets, "append_row_raw", append_row_raw)
+    monkeypatch.setattr(im.sheets, "batch_update", lambda *a, **k: None)
+    plan = im.LedgerRow(
+        row=803,
+        update_id="u",
+        outcome="recorded",
+        spreadsheet_id="AGL8-SHEET",
+        sheet_name="Transactions",
+        rows=[
+            ["d", "x", "Gary Teh", -1, "item", "Assets"],
+            ["d", "x", "Donna", 1, "item", "Assets"],
+        ],
+    )
+    im._apply_ledger(plan)
+    assert seen == [
+        ("validations", "AGL8-SHEET", "/keys/ledger-manager.json"),
+        ("append", "AGL8-SHEET", "/keys/ledger-manager.json"),
+        ("append", "AGL8-SHEET", "/keys/ledger-manager.json"),
+    ]
