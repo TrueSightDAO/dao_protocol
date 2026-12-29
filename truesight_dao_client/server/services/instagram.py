@@ -19,6 +19,12 @@ Publishing is outward-facing: without ``--confirm`` nothing is sent to Instagram
 gets the default collaborator(s) (``instagram_default_collaborators``, Gary's @garyjob)
 unless ``--no-collaborators`` is given; the invitee accepts in the Instagram app.
 
+Local video files: ``--video-file`` is copied into ``instagram_staging_dir`` under a random
+token and Meta fetches it from ``{instagram_public_base_url}/instagram/staged/<token>.mp4``
+(routes/instagram_staging.py); the copy is deleted once the post is published or fails.
+Meta's resumable upload (rupload) fails with ``ProcessingFailedError`` for any Reel longer
+than about 30 s, so it is not used.
+
 Limits (Meta): 100 API posts per 24 h; no music library, stickers or polls (bake audio into
 the video); up to 3 collaborators; up to 30 product tags on a Reel (5 per image), and only
 products whose ``review_status`` is ``approved``.
@@ -28,8 +34,9 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
+import secrets
+import shutil
 import time
 from pathlib import Path
 
@@ -40,7 +47,6 @@ from ..config import get_settings
 logger = logging.getLogger("dao_protocol.instagram")
 
 GRAPH = "https://graph.facebook.com"
-RUPLOAD = "https://rupload.facebook.com/ig-api-upload"
 TIMEOUT_S = 60
 POLL_S = 5
 POLL_MAX_S = 15 * 60
@@ -50,6 +56,7 @@ MAX_REEL_PRODUCT_TAGS = 30
 MAX_IMAGE_PRODUCT_TAGS = 5
 MAX_CAROUSEL_ITEMS = 10
 MAX_CAPTION = 2200
+STAGED_NAME = re.compile(r"^([0-9a-f]{32})\.mp4$")
 
 # Insight metrics, most to least specific. Reels answer the first set; feed videos and
 # images reject the reel-only watch-time metrics, so we fall back.
@@ -267,17 +274,35 @@ def _wait_ready(container_id: str, sleep=time.sleep) -> None:
         waited += POLL_S
 
 
-def _upload_video(container_id: str, uri: str | None, video_file: str) -> None:
-    size = os.path.getsize(video_file)
-    target = uri or f"{RUPLOAD}/{get_settings().instagram_graph_version}/{container_id}"
-    with open(video_file, "rb") as fh:
-        resp = requests.post(
-            target,
-            headers={"Authorization": f"OAuth {_token()}", "offset": "0", "file_size": str(size)},
-            data=fh,
-            timeout=30 * 60,
-        )
-    _check(resp, "video upload")
+def _staging_dir() -> Path:
+    return Path(get_settings().instagram_staging_dir)
+
+
+def stage_video(video_file: str) -> tuple[Path, str]:
+    """Copy a local video where the API serves it; return (staged path, public URL)."""
+    d = _staging_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for old in d.glob("*.mp4"):  # leftovers from a crashed run
+        if now - old.stat().st_mtime > get_settings().instagram_staging_ttl_s:
+            old.unlink(missing_ok=True)
+    name = f"{secrets.token_hex(16)}.mp4"
+    staged = d / name
+    shutil.copyfile(video_file, staged)
+    base = get_settings().instagram_public_base_url.rstrip("/")
+    return staged, f"{base}/instagram/staged/{name}"
+
+
+def staged_video(name: str) -> Path | None:
+    """The staged file for ``name`` (``<32 hex>.mp4``) if it exists and has not expired."""
+    if not STAGED_NAME.match(name):
+        return None
+    path = _staging_dir() / name
+    if not path.is_file():
+        return None
+    if time.time() - path.stat().st_mtime > get_settings().instagram_staging_ttl_s:
+        return None
+    return path
 
 
 def _publish(container_id: str) -> dict:
@@ -308,13 +333,17 @@ def publish(plan: dict, sleep=time.sleep) -> dict:
             product_tags=_product_tags(plan.get("products") or [], with_position=False),
         )
         if plan.get("video_file"):
-            body["upload_type"] = "resumable"
-            created = post(f"/{ig}/media", body)
-            _upload_video(created["id"], created.get("uri"), plan["video_file"])
-        else:
-            body["video_url"] = plan["video_url"]
-            created = post(f"/{ig}/media", body)
-        container = created["id"]
+            staged, body["video_url"] = stage_video(plan["video_file"])
+            try:
+                container = post(f"/{ig}/media", body)["id"]
+                _wait_ready(container, sleep=sleep)
+                result = _publish(container)
+            finally:
+                staged.unlink(missing_ok=True)
+            logger.info("instagram: published reel %s", result.get("permalink"))
+            return result
+        body["video_url"] = plan["video_url"]
+        container = post(f"/{ig}/media", body)["id"]
     elif kind == "image":
         created = post(
             f"/{ig}/media",

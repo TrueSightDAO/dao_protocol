@@ -31,6 +31,7 @@ from .routes import (
     designs,
     etsy,
     events_catalog,
+    instagram_staging,
     health,
     proxy,
     qr_code_check,
@@ -151,6 +152,7 @@ def create_app() -> FastAPI:
     app.include_router(query.router, tags=["dao_query"])
     app.include_router(etsy.router, tags=["etsy"])
     app.include_router(watermark.router, tags=["dao_watermark"])
+    app.include_router(instagram_staging.router, tags=["instagram"])
     return app
 
 
