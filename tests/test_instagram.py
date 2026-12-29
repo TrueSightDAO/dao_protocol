@@ -579,3 +579,172 @@ def test_cli_duplicate_collaborator_and_insight_error(token, monkeypatch, capsys
     assert rows[0]["insights_error"] == "no insights"
     ig.cli_main(["media", "--no-insights"])
     assert "insights" not in json.loads(capsys.readouterr().out)[0]
+
+
+# -- Facebook Page Reels (cross-post) ------------------------------------------------------
+
+PAGE = "134405056427787"
+
+
+def _fb_routes(extra=None):
+    routes = {
+        ("GET", f"/{PAGE}"): {"access_token": "page-tok"},
+        ("POST", f"/{PAGE}/video_reels"): {"video_id": "V1", "post_id": "P9"},
+        ("POST", "/video-upload/v23.0/V1"): {"success": True},
+        ("GET", "/V1"): {"status": {"uploading_phase": {"status": "complete"}}},
+    }
+    routes.update(extra or {})
+    return routes
+
+
+def test_facebook_reel_start_upload_finish(token, monkeypatch):
+    statuses = iter(
+        [
+            {"status": {"uploading_phase": {"status": "in_progress"}}},
+            {"status": {"uploading_phase": {"status": "complete"}}},
+        ]
+    )
+    fake = install(monkeypatch, _fb_routes())
+    real_get = fake.get
+
+    def get(url, params=None, timeout=None):
+        if url.endswith("/V1"):
+            fake.calls.append(("GET", url, dict(params)))
+            return Resp(next(statuses))
+        return real_get(url, params=params, timeout=timeout)
+
+    monkeypatch.setattr(ig.requests, "get", get)
+    sleeps = []
+    out = ig.publish_facebook_reel("https://edgar/x.mp4", "cap", sleep=sleeps.append)
+    assert out == {
+        "video_id": "V1",
+        "post_id": "P9",
+        "permalink": "https://www.facebook.com/reel/V1",
+    }
+    assert sleeps == [ig.POLL_S]
+    reels = [c[2] for c in fake.calls if c[1].endswith(f"/{PAGE}/video_reels")]
+    assert reels[0] == {"upload_phase": "start", "access_token": "page-tok"}
+    assert reels[1]["upload_phase"] == "finish" and reels[1]["video_state"] == "PUBLISHED"
+    assert reels[1]["description"] == "cap" and reels[1]["video_id"] == "V1"
+    upload = next(c for c in fake.calls if "/video-upload/" in c[1])[2]["_headers"]
+    assert upload == {"Authorization": "OAuth page-tok", "file_url": "https://edgar/x.mp4"}
+    status_call = next(c for c in fake.calls if c[0] == "GET" and c[1].endswith("/V1"))
+    assert status_call[2]["access_token"] == "page-tok"
+
+
+def test_facebook_needs_page_token(token, monkeypatch):
+    install(monkeypatch, {("GET", f"/{PAGE}"): {"id": PAGE}})
+    with pytest.raises(ig.InstagramError, match="no Page access token"):
+        ig.page_token()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"uploading_phase": {"status": "error"}},
+        {"video_status": "error", "uploading_phase": {"status": "in_progress"}},
+    ],
+)
+def test_facebook_upload_error(token, monkeypatch, status):
+    install(monkeypatch, _fb_routes({("GET", "/V1"): {"status": status}}))
+    with pytest.raises(ig.InstagramError, match="upload failed"):
+        ig.publish_facebook_reel("https://e/x.mp4", "c", sleep=lambda s: None)
+
+
+def test_facebook_upload_times_out(token, monkeypatch):
+    install(monkeypatch, _fb_routes({("GET", "/V1"): {}}))
+    monkeypatch.setattr(ig, "POLL_MAX_S", 10)
+    with pytest.raises(ig.InstagramError, match="still uploading"):
+        ig.publish_facebook_reel("https://e/x.mp4", "c", sleep=lambda s: None)
+
+
+def _ig_reel_routes():
+    return {
+        ("POST", f"/{IG}/media"): {"id": "C7"},
+        ("GET", "/C7"): {"status_code": "FINISHED"},
+        ("POST", f"/{IG}/media_publish"): {"id": "M7"},
+        ("GET", "/M7"): {"id": "M7", "permalink": "ig-p"},
+    }
+
+
+def test_publish_reel_also_posts_to_facebook(token, staging, monkeypatch, tmp_path):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"v")
+    fake = install(monkeypatch, {**_ig_reel_routes(), **_fb_routes()})
+    out = ig.publish(
+        {"kind": "reel", "video_file": str(video), "caption": "hi", "facebook": True},
+        sleep=lambda s: None,
+    )
+    assert out["permalink"] == "ig-p"
+    assert out["facebook"]["permalink"] == "https://www.facebook.com/reel/V1"
+    upload = next(c for c in fake.calls if "/video-upload/" in c[1])[2]["_headers"]
+    assert upload["file_url"].startswith("https://edgar.example/instagram/staged/")
+    assert list(staging.glob("*.mp4")) == []  # kept until Facebook fetched it, then deleted
+
+
+def test_facebook_failure_keeps_instagram_post(token, monkeypatch):
+    install(
+        monkeypatch,
+        {**_ig_reel_routes(), ("GET", f"/{PAGE}"): ({"error": {"message": "nope"}}, 400)},
+    )
+    out = ig.publish(
+        {"kind": "reel", "video_url": "https://x/v.mp4", "facebook": True},
+        sleep=lambda s: None,
+    )
+    assert out["permalink"] == "ig-p" and "nope" in out["facebook"]["error"]
+
+
+def test_cli_warns_when_facebook_fails(token, monkeypatch, capsys):
+    monkeypatch.setattr(ig, "check_products", lambda ids: [])
+    seen = {}
+
+    def fake_publish(plan):
+        seen.update(plan)
+        return {"permalink": "ig-p", "facebook": {"error": "boom"}}
+
+    monkeypatch.setattr(ig, "publish", fake_publish)
+    ig.cli_main(["publish-reel", "--video-url", "https://x/v.mp4", "--confirm"])
+    assert seen["facebook"] is True
+    assert "Facebook failed: boom" in capsys.readouterr().err
+    ig.cli_main(["publish-reel", "--video-url", "https://x/v.mp4", "--no-facebook", "--confirm"])
+    assert seen["facebook"] is False
+
+
+def test_facebook_caption_gets_product_links(token, monkeypatch):
+    install(
+        monkeypatch,
+        {
+            ("GET", "/111"): {"name": "Cacao A", "url": "https://shop/a"},
+            ("GET", "/222"): {"name": "", "url": "https://shop/b"},
+            ("GET", "/333"): {"name": "No link"},
+        },
+    )
+    assert ig._with_product_links("cap", ["111", "222", "333"]) == (
+        "cap\n\nCacao A: https://shop/a\n222: https://shop/b"
+    )
+    assert ig._with_product_links("", ["111"]) == "Cacao A: https://shop/a"
+    assert ig._with_product_links("cap", ["333"]) == "cap"
+
+
+def test_publish_reel_facebook_description_has_links(token, monkeypatch):
+    fake = install(
+        monkeypatch,
+        {
+            **_ig_reel_routes(),
+            **_fb_routes(),
+            ("GET", f"/{IG}/catalog_product_search"): PRODUCTS,
+            ("GET", "/111"): {"name": "Cacao A", "url": "https://shop/a"},
+        },
+    )
+    ig.publish(
+        {
+            "kind": "reel",
+            "video_url": "https://x/v.mp4",
+            "caption": "hi",
+            "products": ["111"],
+            "facebook": True,
+        },
+        sleep=lambda s: None,
+    )
+    finish = [c[2] for c in fake.calls if c[1].endswith(f"/{PAGE}/video_reels")][1]
+    assert finish["description"] == "hi\n\nCacao A: https://shop/a"

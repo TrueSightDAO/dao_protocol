@@ -25,6 +25,15 @@ token and Meta fetches it from ``{instagram_public_base_url}/instagram/staged/<t
 Meta's resumable upload (rupload) fails with ``ProcessingFailedError`` for any Reel longer
 than about 30 s, so it is not used.
 
+Facebook: every Reel is also posted to the Agroverse Facebook Page (``facebook_page_id``)
+through the Page Reels API with the same video URL and caption, the way the Instagram app
+shares to Facebook. ``--no-facebook`` skips it. A Facebook failure never undoes the
+Instagram post: it is reported under ``facebook.error``. Facebook's Reels API has no
+product tags and cannot tag a personal profile (checked 2026-12-29: ``product_tags`` is
+accepted and silently dropped, ``collaborators``/``tags`` are rejected), so the Facebook
+caption gets one "name: shop link" line per tagged product instead; tag people by hand
+in Meta Business Suite.
+
 Limits (Meta): 100 API posts per 24 h; no music library, stickers or polls (bake audio into
 the video); up to 3 collaborators; up to 30 product tags on a Reel (5 per image), and only
 products whose ``review_status`` is ``approved``.
@@ -47,6 +56,7 @@ from ..config import get_settings
 logger = logging.getLogger("dao_protocol.instagram")
 
 GRAPH = "https://graph.facebook.com"
+FB_RUPLOAD = "https://rupload.facebook.com/video-upload"
 TIMEOUT_S = 60
 POLL_S = 5
 POLL_MAX_S = 15 * 60
@@ -332,18 +342,26 @@ def publish(plan: dict, sleep=time.sleep) -> dict:
             thumb_offset=plan.get("thumb_offset_ms"),
             product_tags=_product_tags(plan.get("products") or [], with_position=False),
         )
+        staged = None
         if plan.get("video_file"):
-            staged, body["video_url"] = stage_video(plan["video_file"])
-            try:
-                container = post(f"/{ig}/media", body)["id"]
-                _wait_ready(container, sleep=sleep)
-                result = _publish(container)
-            finally:
-                staged.unlink(missing_ok=True)
+            staged, video_url = stage_video(plan["video_file"])
+        else:
+            video_url = plan["video_url"]
+        body["video_url"] = video_url
+        try:
+            container = post(f"/{ig}/media", body)["id"]
+            _wait_ready(container, sleep=sleep)
+            result = _publish(container)
             logger.info("instagram: published reel %s", result.get("permalink"))
-            return result
-        body["video_url"] = plan["video_url"]
-        container = post(f"/{ig}/media", body)["id"]
+            if plan.get("facebook"):
+                description = _with_product_links(
+                    plan.get("caption") or "", plan.get("products") or []
+                )
+                result["facebook"] = _facebook_or_error(video_url, description, sleep=sleep)
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+        return result
     elif kind == "image":
         created = post(
             f"/{ig}/media",
@@ -378,6 +396,88 @@ def publish(plan: dict, sleep=time.sleep) -> dict:
     return result
 
 
+# -- Facebook Page Reels -------------------------------------------------------------------
+
+
+def page_token() -> str:
+    """The Agroverse Page's access token (the Page Reels API refuses the System User's)."""
+    page = get_settings().facebook_page_id
+    tok = get(f"/{page}", {"fields": "access_token"}).get("access_token")
+    if not tok:
+        raise InstagramError(f"no Page access token for Facebook Page {page}")
+    return tok
+
+
+def publish_facebook_reel(video_url: str, description: str, sleep=time.sleep) -> dict:
+    """Post a Reel to the Facebook Page: start, Meta fetches ``video_url``, finish."""
+    tok = page_token()
+    page = get_settings().facebook_page_id
+
+    def fb_post(data: dict) -> dict:
+        resp = requests.post(
+            _url(f"/{page}/video_reels"), data=dict(data, access_token=tok), timeout=TIMEOUT_S
+        )
+        return _check(resp, f"facebook reel {data['upload_phase']}")
+
+    vid = fb_post({"upload_phase": "start"})["video_id"]
+    version = get_settings().instagram_graph_version
+    resp = requests.post(
+        f"{FB_RUPLOAD}/{version}/{vid}",
+        headers={"Authorization": f"OAuth {tok}", "file_url": video_url},
+        timeout=TIMEOUT_S,
+    )
+    _check(resp, "facebook reel upload")
+    waited = 0
+    while True:
+        resp = requests.get(
+            _url(f"/{vid}"), params={"fields": "status", "access_token": tok}, timeout=TIMEOUT_S
+        )
+        st = _check(resp, "facebook reel status").get("status") or {}
+        phase = (st.get("uploading_phase") or {}).get("status")
+        if phase == "complete":
+            break
+        if phase == "error" or st.get("video_status") == "error":
+            raise InstagramError(f"facebook reel {vid} upload failed: {st}")
+        if waited >= POLL_MAX_S:
+            raise InstagramError(f"facebook reel {vid} still uploading after {waited}s")
+        sleep(POLL_S)
+        waited += POLL_S
+    done = fb_post(
+        {
+            "upload_phase": "finish",
+            "video_id": vid,
+            "video_state": "PUBLISHED",
+            "description": description,
+        }
+    )
+    logger.info("facebook: published reel %s", vid)
+    return {
+        "video_id": vid,
+        "post_id": done.get("post_id"),
+        "permalink": f"https://www.facebook.com/reel/{vid}",
+    }
+
+
+def _with_product_links(caption: str, product_ids: list[str]) -> str:
+    """Facebook stand-in for product tags: append "name: url" for each product."""
+    lines = []
+    for pid in product_ids:
+        info = get(f"/{pid}", {"fields": "name,url"})
+        if info.get("url"):
+            lines.append(f"{info.get('name') or pid}: {info['url']}")
+    if not lines:
+        return caption
+    return (caption + "\n\n" if caption else "") + "\n".join(lines)
+
+
+def _facebook_or_error(video_url: str, description: str, sleep=time.sleep) -> dict:
+    try:
+        return publish_facebook_reel(video_url, description, sleep=sleep)
+    except InstagramError as e:
+        logger.warning("facebook: reel cross-post failed: %s", e)
+        return {"error": str(e)}
+
+
 # -- console script ------------------------------------------------------------------------
 
 
@@ -404,6 +504,7 @@ def _plan_from_args(args) -> dict:
             cover_url=args.cover_url,
             thumb_offset_ms=args.thumb_offset_ms,
             share_to_feed=not args.reels_tab_only,
+            facebook=not args.no_facebook,
         )
     elif plan["kind"] == "image":
         plan["image_url"] = args.image_url
@@ -456,6 +557,11 @@ def cli_main(argv: list[str] | None = None) -> None:
             sp.add_argument("--thumb-offset-ms", type=int, help="cover frame, ms into the video")
             sp.add_argument(
                 "--reels-tab-only", action="store_true", help="do not also show it in the feed"
+            )
+            sp.add_argument(
+                "--no-facebook",
+                action="store_true",
+                help="do not also post it to the Agroverse Facebook Page",
             )
         elif kind == "image":
             sp.add_argument("--image-url", required=True, help="public https URL of a JPEG")
@@ -516,7 +622,11 @@ def cli_main(argv: list[str] | None = None) -> None:
                 _print({"dry_run": True, "plan": shown, "quota": publishing_quota()})
                 print("Nothing was posted. Re-run with --confirm to publish.", file=sys.stderr)
                 return
-            _print({"published": publish(plan)})
+            result = publish(plan)
+            _print({"published": result})
+            fb_error = (result.get("facebook") or {}).get("error")
+            if fb_error:
+                print(f"warning: Instagram posted, Facebook failed: {fb_error}", file=sys.stderr)
     except InstagramError as e:
         print(f"error: {e}", file=sys.stderr)
         raise SystemExit(1) from None
