@@ -980,6 +980,17 @@ def _settle_row(row_number: int, row: list, now: datetime) -> LedgerRow:
 _UPDATED_RANGE_RE = re.compile(r"![A-Z]+(\d+)")
 
 
+def _updated_range_of(result: dict | None) -> str:
+    """The landed range of a ``values.append`` response.
+
+    The Sheets API nests it as ``updates.updatedRange``; a bare top-level
+    ``updatedRange`` is accepted too. Reading only the top level left col O as
+    ``0,0`` on every native movement even though the legs landed.
+    """
+    result = result or {}
+    return (result.get("updates") or {}).get("updatedRange") or result.get("updatedRange", "")
+
+
 def _row_number_of(updated_range: str) -> int:
     """First 1-based row of an ``append`` ``updatedRange`` (``'Tab'!A42:F42`` -> 42)."""
     match = _UPDATED_RANGE_RE.search(updated_range or "")
@@ -1121,12 +1132,9 @@ def _append_leg(plan: LedgerRow, leg: list) -> int:
         leg,
         key_path=_ledger_key(plan.spreadsheet_id),
     )
-    logger.info(
-        "inventory_movement: appended leg into %s -> %s",
-        plan.sheet_name,
-        (result or {}).get("updatedRange", ""),
-    )
-    return _row_number_of((result or {}).get("updatedRange", ""))
+    landed = _updated_range_of(result)
+    logger.info("inventory_movement: appended leg into %s -> %s", plan.sheet_name, landed)
+    return _row_number_of(landed)
 
 
 def _apply_ledger(plan: LedgerRow) -> None:
