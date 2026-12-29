@@ -867,3 +867,26 @@ def test_registered_spec():
     assert spec.replaces_actions == ("processQRCodeGenerationTelegramLogs",)
     assert not spec.intake_status
     assert spec.claim is bq.claim and spec.release is bq.release
+
+
+def test_code_suffix_marks_every_code(fs, quiet):
+    """Gary 2026-12-29: codes end in the product, e.g. _C81 / _C70."""
+    seed(fs, codes=("2024_20261223_4_C70",))
+    result = bq.create_qr_records(
+        bq.parse(request_text(**{"Code Suffix": " _c81 "})), "Alice", MSG_ID, "Bob"
+    )
+    assert result.success
+    # numbering continues past suffixed codes of the same day
+    assert result.codes == ["2024_20261223_5_C81", "2024_20261223_6_C81", "2024_20261223_7_C81"]
+
+
+def test_code_suffix_rejects_bad_value(fs, quiet):
+    seed(fs)
+    result = bq.create_qr_records(
+        bq.parse(request_text(**{"Code Suffix": "C-81"})), "Alice", MSG_ID, "Bob"
+    )
+    assert result.success is False and "Code Suffix" in result.error
+
+
+def test_parse_code_suffix_default_empty():
+    assert bq.parse(request_text()).code_suffix == ""

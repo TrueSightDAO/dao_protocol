@@ -181,7 +181,13 @@ _TEXT_FIELDS = (
     ("download_location", r"-?\s*Download Location:[ \t]*([^\n]*)"),
     ("manager_name", r"-?\s*Manager Name:[ \t]*([^\n]*)"),
     ("timestamp", r"-?\s*Timestamp:[ \t]*([^\n]*)"),
+    ("code_suffix", r"-?\s*Code Suffix:[ \t]*([^\n]*)"),
 )
+
+#: Optional product marker appended to every code of a batch, e.g. ``C81`` ->
+#: ``2025_20261229_1_C81``, so a code alone tells a 70% bar from an 81% one (Gary
+#: Teh 2026-12-29). Short: dense codes print badly on the 50 mm label printers.
+_CODE_SUFFIX = re.compile(r"^[A-Z0-9]{1,8}$")
 
 _QUANTITY = re.compile(r"-?\s*Quantity:[ \t]*([^\n]*)")
 _SIG = re.compile(r"My Digital Signature:\s*([\s\S]*?)(?:\n\s*Request Transaction ID:|$)", re.I)
@@ -200,6 +206,7 @@ class Details:
     timestamp: str | None = None
     digital_signature: str | None = None
     request_transaction_id: str | None = None
+    code_suffix: str = ""
 
 
 def parse(message: str | None) -> Details:
@@ -223,6 +230,7 @@ def parse(message: str | None) -> Details:
     out.expected_zip_file = out.expected_zip_file or "N/A"
     out.download_location = out.download_location or "N/A"
     out.manager_name = out.manager_name or ""
+    out.code_suffix = (out.code_suffix or "").strip().lstrip("_").upper()
     return out
 
 
@@ -535,7 +543,9 @@ def find_last_non_empty_row_in_column_a() -> int:
 
 def find_next_running_number(year_prefix: str, date_str: str) -> int:
     """``findNextRunningNumber`` (:1048) -- 1 + max n for THIS prefix + date."""
-    pattern = re.compile("^" + re.escape(year_prefix) + "_" + re.escape(date_str) + r"_(\d+)$")
+    pattern = re.compile(
+        "^" + re.escape(year_prefix) + "_" + re.escape(date_str) + r"_(\d+)(?:_[A-Za-z0-9]+)?$"
+    )
     max_number = 0
     for code in agroverse_qr_codes():
         m = pattern.match(code)
@@ -544,7 +554,9 @@ def find_next_running_number(year_prefix: str, date_str: str) -> int:
     return max_number + 1
 
 
-def generate_qr_code_values(year: str | None, date_str: str, quantity: int) -> list:
+def generate_qr_code_values(
+    year: str | None, date_str: str, quantity: int, suffix: str = ""
+) -> list:
     """``generateQRCodeValue`` (:1036) applied ``quantity`` times.
 
     ``<currencyData.year>_<today yyyyMMdd in America/Bahia>_<n>`` where n is 1 +
@@ -553,7 +565,8 @@ def generate_qr_code_values(year: str | None, date_str: str, quantity: int) -> l
     """
     prefix = qr_year_prefix(year)
     start = find_next_running_number(prefix, date_str)
-    return [f"{prefix}_{date_str}_{start + i}" for i in range(quantity)]
+    tail = f"_{suffix}" if suffix else ""
+    return [f"{prefix}_{date_str}_{start + i}{tail}" for i in range(quantity)]
 
 
 def generate_batch_id() -> str:
@@ -880,8 +893,13 @@ def create_qr_records(
     quantity = details.quantity
     if quantity <= 0:
         return MintResult(success=False, error="Quantity must be at least 1")
+    suffix = details.code_suffix
+    if suffix and not _CODE_SUFFIX.match(suffix):
+        return MintResult(
+            success=False, error=f"Code Suffix must be 1-8 letters or digits (got {suffix!r})"
+        )
 
-    codes = generate_qr_code_values(currency_data.get("year"), qr_date_str(), quantity)
+    codes = generate_qr_code_values(currency_data.get("year"), qr_date_str(), quantity, suffix)
     rows = [create_qr_code_row(code, currency_data, manager_for_sheet) for code in codes]
     # The append RESPONSE is the row-number authority (sheets.appended_rows): exact even
     # when another writer appends at the same moment, unlike last-non-empty+1.
