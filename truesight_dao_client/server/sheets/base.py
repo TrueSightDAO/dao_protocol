@@ -413,9 +413,10 @@ def data_validations(
     """1-based column index -> the data-validation rule on that column ({} = none).
 
     ``spreadsheets.get`` with grid data is the only way to see a column's data
-    validation: ``values.get`` never returns it. Both the current
-    ``dataValidationRule`` and the older ``dataValidation`` key are read, and the
-    first row that carries a rule for a column wins (row 1 is the header, row 2 the
+    validation: ``values.get`` never returns it. The CellData field is
+    ``dataValidation``; requesting any other name (e.g. ``dataValidationRule``) makes
+    the API answer 400 "invalid argument", which aborted every native inventory
+    movement's ledger booking. The first row that carries a rule for a column wins (row 1 is the header, row 2 the
     first data row). A tab whose values a strict rule forbids will make the Sheets
     API reject a USER_ENTERED write, which is why callers want to know first.
     """
@@ -426,10 +427,7 @@ def data_validations(
             spreadsheetId=spreadsheet_id,
             ranges=[f"{quoted_prefix(sheet_name)}!{a1_suffix}"],
             includeGridData=True,
-            fields=(
-                "sheets.data.rowData.values.dataValidation,"
-                "sheets.data.rowData.values.dataValidationRule"
-            ),
+            fields="sheets.data.rowData.values.dataValidation",
         )
         .execute()
     )
@@ -438,7 +436,7 @@ def data_validations(
         for data in grid.get("data", []):
             for row in data.get("rowData", []):
                 for index, cell in enumerate(row.get("values", []), start=1):
-                    rule = cell.get("dataValidationRule") or cell.get("dataValidation")
+                    rule = cell.get("dataValidation")
                     if rule and index not in rules:
                         rules[index] = rule
     return rules
