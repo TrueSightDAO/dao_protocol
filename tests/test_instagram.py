@@ -199,34 +199,110 @@ def test_publish_reel_from_url(token, monkeypatch):
     assert "cover_url" not in create  # empty values are not sent
 
 
-def test_publish_reel_file_is_uploaded_resumably(token, monkeypatch, tmp_path):
+@pytest.fixture
+def staging(monkeypatch, tmp_path):
+    d = tmp_path / "staging"
+    monkeypatch.setenv("DAO_PROTOCOL_INSTAGRAM_STAGING_DIR", str(d))
+    monkeypatch.setenv("DAO_PROTOCOL_INSTAGRAM_PUBLIC_BASE_URL", "https://edgar.example/")
+    get_settings.cache_clear()
+    yield d
+    get_settings.cache_clear()
+
+
+def test_publish_reel_file_is_staged_and_served_by_url(token, staging, monkeypatch, tmp_path):
     video = tmp_path / "v.mp4"
     video.write_bytes(b"12345")
-    uploads = []
+    seen = {}
     fake = install(
         monkeypatch,
         {
-            ("POST", f"/{IG}/media"): {"id": "C2", "uri": "https://rupload.facebook.com/u/C2"},
-            ("GET", "/C2"): {"status_code": "FINISHED"},
+            ("POST", f"/{IG}/media"): {"id": "C2"},
             ("POST", f"/{IG}/media_publish"): {"id": "M2"},
             ("GET", "/M2"): {"id": "M2", "permalink": "p"},
         },
     )
-    real_post = fake.post
+    real_get = fake.get
 
-    def post(url, data=None, headers=None, timeout=None):
-        if url.startswith("https://rupload"):
-            uploads.append((url, headers, data.read()))
-            return Resp({"success": True})
-        return real_post(url, data=data, headers=headers, timeout=timeout)
+    def get(url, params=None, timeout=None):
+        if url.endswith("/C2"):  # while Meta processes, the staged copy is served
+            create = next(c for c in fake.calls if c[1].endswith(f"/{IG}/media"))[2]
+            name = create["video_url"].rsplit("/", 1)[1]
+            seen["url"] = create["video_url"]
+            seen["bytes"] = ig.staged_video(name).read_bytes()
+            return Resp({"status_code": "FINISHED"})
+        return real_get(url, params=params, timeout=timeout)
 
-    monkeypatch.setattr(ig.requests, "post", post)
-    ig.publish({"kind": "reel", "video_file": str(video), "caption": ""}, sleep=lambda s: None)
-    assert uploads[0][0] == "https://rupload.facebook.com/u/C2"
-    assert uploads[0][1]["Authorization"] == "OAuth tok" and uploads[0][1]["file_size"] == "5"
-    assert uploads[0][2] == b"12345"
+    monkeypatch.setattr(ig.requests, "get", get)
+    out = ig.publish(
+        {"kind": "reel", "video_file": str(video), "caption": ""}, sleep=lambda s: None
+    )
+    assert out["permalink"] == "p"
+    assert seen["url"].startswith("https://edgar.example/instagram/staged/")
+    assert seen["bytes"] == b"12345"
     create = next(c for c in fake.calls if c[1].endswith(f"/{IG}/media"))[2]
-    assert create["upload_type"] == "resumable" and "video_url" not in create
+    assert "upload_type" not in create
+    assert list(staging.glob("*.mp4")) == []  # deleted after publishing
+
+
+def test_staged_copy_deleted_when_processing_fails(token, staging, monkeypatch, tmp_path):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    install(
+        monkeypatch,
+        {
+            ("POST", f"/{IG}/media"): {"id": "C9"},
+            ("GET", "/C9"): {"status_code": "ERROR", "status": "bad"},
+        },
+    )
+    with pytest.raises(ig.InstagramError, match="ERROR"):
+        ig.publish({"kind": "reel", "video_file": str(video)}, sleep=lambda s: None)
+    assert list(staging.glob("*.mp4")) == []
+
+
+def test_stage_video_sweeps_expired_leftovers(staging, tmp_path):
+    import os
+    import time
+
+    staging.mkdir(parents=True)
+    old = staging / ("a" * 32 + ".mp4")
+    old.write_bytes(b"old")
+    os.utime(old, (time.time() - 3 * 3600,) * 2)
+    fresh = staging / ("b" * 32 + ".mp4")
+    fresh.write_bytes(b"fresh")
+    src = tmp_path / "v.mp4"
+    src.write_bytes(b"v")
+    path, url = ig.stage_video(str(src))
+    assert not old.exists() and fresh.exists() and path.read_bytes() == b"v"
+    assert url == "https://edgar.example/instagram/staged/" + path.name
+
+
+def test_staged_video_lookup(staging):
+    import os
+    import time
+
+    staging.mkdir(parents=True)
+    good = staging / ("c" * 32 + ".mp4")
+    good.write_bytes(b"v")
+    assert ig.staged_video(good.name) == good
+    assert ig.staged_video("../secret.mp4") is None
+    assert ig.staged_video("C" * 32 + ".mp4") is None
+    assert ig.staged_video("d" * 32 + ".mp4") is None  # missing
+    os.utime(good, (time.time() - 3 * 3600,) * 2)
+    assert ig.staged_video(good.name) is None  # expired
+
+
+def test_staged_route(staging):
+    from fastapi.testclient import TestClient
+
+    from truesight_dao_client.server.main import create_app
+
+    staging.mkdir(parents=True)
+    (staging / ("e" * 32 + ".mp4")).write_bytes(b"video")
+    client = TestClient(create_app())
+    r = client.get("/instagram/staged/" + "e" * 32 + ".mp4")
+    assert r.status_code == 200 and r.content == b"video"
+    assert r.headers["content-type"] == "video/mp4"
+    assert client.get("/instagram/staged/nope.mp4").status_code == 404
 
 
 def test_publish_waits_then_fails_on_error(token, monkeypatch):

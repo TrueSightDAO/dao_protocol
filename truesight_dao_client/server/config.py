@@ -218,6 +218,12 @@ class Settings(BaseSettings):
     instagram_graph_version: str = "v23.0"
     # Added as Collaborator on every post unless the caller opts out (KAN-361 goal).
     instagram_default_collaborators: str = "garyjob"
+    # A local --video-file is staged here and handed to Meta as a video_url served by this
+    # API (/instagram/staged/<token>.mp4). Meta's resumable upload rejects Reels longer than
+    # about 30 s ("ProcessingFailedError", found 2026-12-29), so local files never use it.
+    instagram_staging_dir: str = "/var/tmp/truesight_ig_staging"
+    instagram_public_base_url: str = "https://edgar.truesight.me"
+    instagram_staging_ttl_s: int = 2 * 60 * 60
 
     # KAN-339: shipped email for non-Stripe sales (jobs/shipped_emails.py). The job does
     # nothing until ``shipped_email_since`` (YYYYMMDD) is set: only sales on or after it
