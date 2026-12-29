@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+from ..config import get_settings
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
 
@@ -431,6 +432,7 @@ def handle(ctx: NativeContext) -> Plan:
                     {"range": f"{_q(CURRENCIES_TAB)}!{a1}", "values": [[v]]}
                     for a1, v in plan.currency_cells.items()
                 ],
+                key_path=get_settings().google_sa_json_ledger,
             )
         except Exception as exc:
             logger.error(

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from truesight_dao_client.server.config import get_settings
 from truesight_dao_client.server.native import asset_receipt as ar
 
 # The autouse _install_fake fixture patches ar.validation_rules to the live-shape
@@ -87,8 +88,10 @@ class FakeSheets:
             out.append(cells)
         return out
 
-    def append_row_raw(self, spreadsheet_id, rng, values):
+    def append_row_raw(self, spreadsheet_id, rng, values, key_path=None):
         ss, tab, _ = _split(spreadsheet_id, rng)
+        if tab == "Currencies":
+            assert key_path == get_settings().google_sa_json_ledger  # protected tab
         self.appends.append((ss, tab, list(values)))
         self.tabs.setdefault((ss, tab), []).append(list(values))
 
@@ -104,6 +107,7 @@ class FakeSheets:
         key_path=None,
     ):
         """Stand-in for sheets.sort_range: records the grid sort, sorts the block in place."""
+        assert key_path == get_settings().google_sa_json_ledger  # protected Currencies tab
         self.sorts.append(
             (
                 spreadsheet_id,

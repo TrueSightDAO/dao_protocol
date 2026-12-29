@@ -42,6 +42,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from ..config import get_settings
 from ..sheets import base as sheets
 from .base import FlowSpec, IntakeMeta, NativeContext, register
 
@@ -382,6 +383,7 @@ def sort_currencies() -> int:
         start_row_index=1,
         end_row_index=1 + len(block),
         end_column_index=max(_last_used_col(row) for row in block),
+        key_path=get_settings().google_sa_json_ledger,
     )
     return len(block)
 
@@ -660,12 +662,19 @@ def handle(ctx: NativeContext) -> Plan:
     if plan.audit_row:
         _write_audit(plan)
     if plan.currency_rate_row:
-        sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A:B", plan.currency_rate_row)
+        sheets.append_row_raw(
+            MAIN_LEDGER_ID,
+            f"{_q(CURRENCIES_TAB)}!A:B",
+            plan.currency_rate_row,
+            key_path=get_settings().google_sa_json_ledger,
+        )
     if plan.currency_sort:
         sort_currencies()
     if plan.currency_fill_cells:
         sheets.batch_update(
-            MAIN_LEDGER_ID, _fill_payload(plan.currency_fill_row, plan.currency_fill_cells)
+            MAIN_LEDGER_ID,
+            _fill_payload(plan.currency_fill_row, plan.currency_fill_cells),
+            key_path=get_settings().google_sa_json_ledger,
         )
     if plan.offchain_row:
         sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(OFFCHAIN_TAB)}!A:G", plan.offchain_row)

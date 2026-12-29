@@ -49,6 +49,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from ..config import get_settings
 from ..sheets import base as sheets
 from . import asset_receipt
 from .base import FlowSpec, IntakeMeta, NativeContext, NotApplicable, register
@@ -275,7 +276,12 @@ def currency_row(details: Details) -> list:
 def insert_currency_definition_record(details: Details) -> None:
     """Append the row. A failure RAISES so the runner releases the claim."""
     row = [_text(value) for value in currency_row(details)]
-    sheets.append_row_raw(MAIN_LEDGER_ID, f"{_q(CURRENCIES_TAB)}!A:V", row)
+    sheets.append_row_raw(
+        MAIN_LEDGER_ID,
+        f"{_q(CURRENCIES_TAB)}!A:V",
+        row,
+        key_path=get_settings().google_sa_json_ledger,
+    )
 
 
 def sort_currencies_az() -> bool:

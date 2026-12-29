@@ -76,6 +76,9 @@ class FakeSheets:
         raise AssertionError(rng)
 
     def append_row_raw(self, sid, rng, row, key_path=None):
+        from truesight_dao_client.server.config import get_settings
+
+        assert key_path == get_settings().google_sa_json_ledger  # protected Currencies tab
         self.appends.append((sid, rng, list(row)))
         self.currencies.append(list(row))
         return {}

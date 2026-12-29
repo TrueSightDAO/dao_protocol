@@ -355,6 +355,7 @@ class FakeSheets:
             self.appends.append(("cc", rows))
             return {}
         assert rng == f"'{rb.CURRENCIES_TAB}'!A:B"
+        assert k.get("key_path") == "ledger.json"  # protected tab: ledger-manager SA
         if "currencies" in self.fail:
             raise RuntimeError("currencies")
         self.appends.append(("currencies", rows))
@@ -403,6 +404,7 @@ class FakeGitHub:
 
 class _Settings:
     github_pat = "pat"
+    google_sa_json_ledger = "ledger.json"
 
 
 @pytest.fixture
