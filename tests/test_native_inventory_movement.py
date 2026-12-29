@@ -1704,3 +1704,11 @@ def test_managed_ledger_append_and_validation_read_use_ledger_manager_key(monkey
         ("append", "AGL8-SHEET", "/keys/ledger-manager.json"),
         ("append", "AGL8-SHEET", "/keys/ledger-manager.json"),
     ]
+
+
+def test_updated_range_read_from_the_real_append_response_shape():
+    real = {"spreadsheetId": "s", "updates": {"updatedRange": "'Transactions'!A432:F432"}}
+    assert im._updated_range_of(real) == "'Transactions'!A432:F432"
+    assert im._row_number_of(im._updated_range_of(real)) == 432
+    assert im._updated_range_of({"updatedRange": "'T'!A7:F7"}) == "'T'!A7:F7"
+    assert im._updated_range_of(None) == ""
