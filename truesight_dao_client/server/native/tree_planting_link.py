@@ -67,6 +67,7 @@ RELEASED_BY = "Edgar native (KAN-285) - released to Apps Script"
 QR_CODE_COL = 0
 LEDGER_URL_COL = 2
 STATUS_COL_DEST = 3
+QR_CURRENCY_COL = 8  # I: the QR's own Currencies literal (per-currency tree charge)
 TREE_PLANTING_DATE_COL = 13
 LATITUDE_COL = 14
 LONGITUDE_COL = 15
@@ -462,6 +463,7 @@ class Plan:
     owner_email: str = ""
     guardian_email: str = ""
     guardian_name: str = ""
+    qr_currency: str = ""
     notified: dict[str, str] = field(default_factory=dict)
     certificate: dict[str, object] = field(default_factory=dict)
     map_refresh: bool | None = None  # tree-index rebuild ping result; None = not needed
@@ -507,6 +509,7 @@ def build_plan(event: Event, now: str) -> Plan:
     plan.owner_email = _cell(row, OWNER_EMAIL_COL)
     plan.guardian_email = _cell(row, GUARDIAN_EMAIL_COL)
     plan.guardian_name = _cell(row, GUARDIAN_NAME_COL)
+    plan.qr_currency = _cell(row, QR_CURRENCY_COL)
     status = _cell(row, STATUS_COL_DEST).upper()
     if status not in ("SOLD", "TREE_PLANTING_FUNDS_TRANSFERRED"):
         return _refuse(
@@ -529,7 +532,12 @@ def _charge_or_refuse(plan: Plan, routes_to_main: bool) -> tuple[float | None, b
     """A main-routed QR needs no transfer; anything else must resolve a charge (fails CLOSED)."""
     if routes_to_main:
         return None, True
-    charge = resolve_tree_charge(CUSTOMER_LIABILITY_LITERAL)
+    # A currency may carry its own per-tree charge in Currencies col U (e.g. the
+    # Butterfly Effect pledge, sold at USD 1 per tree, discharges USD 1 -- not the
+    # default). Blank/unpriced -> the program-wide "Cacao Tree To Be Planted" charge.
+    charge = resolve_tree_charge(plan.qr_currency) if plan.qr_currency else float("nan")
+    if not charge > 0:
+        charge = resolve_tree_charge(CUSTOMER_LIABILITY_LITERAL)
     if not charge > 0:
         _refuse(plan, f'Tree charge unbookable (Currencies col U, "{CUSTOMER_LIABILITY_LITERAL}")')
         return None, False
