@@ -236,7 +236,10 @@ class EdgarClient:
         does the upload server-side.
         """
         _, _, share_text = self.sign(event_name, attributes)
-        files: dict[str, object] = {"text": (None, share_text)}
+        # A list of (field, value) pairs, not a dict: requests only emits
+        # repeated parts for the same field name from a list, and rejects a
+        # dict value that is itself a list of files.
+        files: list[tuple[str, tuple]] = [("text", (None, share_text))]
         paths: list[str] = []
         if attached_file_path is not None:
             paths = (
@@ -251,7 +254,7 @@ class EdgarClient:
                 raise FileNotFoundError(f"Attached file not found: {path}")
             # Repeated "attachment" keys -> requests emits one multipart part per
             # file, in order (contract A / ordered pairing).
-            files.setdefault("attachment", []).append((p.name, p.read_bytes()))
+            files.append(("attachment", (p.name, p.read_bytes())))
         return self.session.post(
             f"{self.base_url}/dao/submit_contribution",
             files=files,
