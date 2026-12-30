@@ -133,7 +133,7 @@ def world(monkeypatch, on):
 # --- vendored files stay canonical -------------------------------------------------
 
 # sha256 of the canonical files' bytes (agentic_ai_context 312c55c / autopilot 83f8149).
-RENDERER_SHA = "3f1152469a31ea1bec25e410522eaf282771d6e90d9ab88b3ae73192c70827a1"
+RENDERER_SHA = "2e48a97bb245a1d860197703b906cc62fc42510e1fc95fae7b009f8265327fcc"
 PROXIMITY_SHA = "1d10a8fbc2d9fae68a4390e8410a90649d02413a1be9047c63c55713b3e7095f"
 
 
