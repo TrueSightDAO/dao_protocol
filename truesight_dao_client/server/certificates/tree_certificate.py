@@ -70,6 +70,7 @@ PLOTS_TAB = "SunMint Plots"
 
 # Agroverse QR codes (0-based).
 QR_COL, QR_STATUS_COL, GUARDIAN_NAME_COL = 0, 3, 29
+QR_CURRENCY_COL = 8  # Currency (product) -- a tree-planting pledge has no cacao batch
 LINKED_STATUS = "ASSIGNED_TO_TREE"
 
 # SunMint Tree Planting (0-based), as issue_tree_certificate.py reads them.
@@ -147,6 +148,7 @@ def qr_facts(qr_rows: list, qr_code: str) -> dict:
             "guardian_name": _cell(row, GUARDIAN_NAME_COL),
             "farm_name": _cell(row, fi) if fi is not None else "",
             "state": _cell(row, si) if si is not None else "",
+            "currency": _cell(row, QR_CURRENCY_COL),
         }
     raise CertificateSkip("QR code not found")
 
@@ -205,6 +207,11 @@ def farm_line(lat: float | None, lon: float | None, plot_rows: list) -> str:
     return res.get("farm_display") or ""
 
 
+def is_pledge(currency: str) -> bool:
+    """A tree-planting pledge QR (e.g. Butterfly Effect Club) -- not a cacao product."""
+    return "tree planting pledge" in str(currency or "").lower()
+
+
 _GITHUB_PAGE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/(?:tree|blob|raw)/(.+)$")
 
 
@@ -233,6 +240,8 @@ def build_config(qr_code: str, awardee: str, facts: dict, row: list, plot_rows: 
     photo = photo_fetch_url(photo) if photo.lower().startswith("http") else ""
     species = _cell(row, T_SPECIES)
     origin = ", ".join(b for b in (facts.get("farm_name"), facts.get("state")) if b)
+    if is_pledge(facts.get("currency", "")):
+        origin = ""  # a tree-planting pledge QR has no cacao batch behind it
     from .render_sunmint_certificate import DEFAULTS
 
     cfg = {
