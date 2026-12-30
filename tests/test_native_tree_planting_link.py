@@ -1122,3 +1122,44 @@ def test_plot_link_dry_run_and_refusals_do_not_ping(fake, map_pings):
     tpl.handle(ctx(link_text()))
     tpl.handle(ctx(link_text(qr="NO_SUCH_QR"), dry_run=False, intake=None))
     assert map_pings == []
+
+
+# ---------------------------------------------------------------- per-currency tree charge
+PLEDGE = "Butterfly Effect Club Tree Planting Pledge - QR Code"
+
+
+def _charge_build(pledge_charge: str):
+    return build(
+        {
+            (MAIN, tpl.QR_TAB): [
+                mk(29, {0: "qr_code", 2: "Ledger URL", 3: "status"}),
+                mk(29, {0: QR, 2: LEDGER_URL, 3: "SOLD", 8: PLEDGE}),
+            ],
+            (MAIN, tpl.CURRENCIES_TAB): [
+                mk(21, {0: "Currency"}),
+                mk(21, {0: tpl.CUSTOMER_LIABILITY_LITERAL, 20: "5"}),
+                mk(21, {0: PLEDGE, 20: pledge_charge}),
+            ],
+        }
+    )
+
+
+def test_tree_charge_uses_the_qr_currency_own_charge(monkeypatch):
+    install(monkeypatch, _charge_build("1"))
+    plan = tpl.build_plan(tpl.parse(link_text()), NOW)
+    assert plan.outcome == "LINKED" and plan.qr_currency == PLEDGE
+    cash = [lg.amount for lg in plan.legs if lg.kind == "cash"]
+    assert cash == [-1.0, 1.0]
+
+
+def test_tree_charge_falls_back_to_default_when_currency_unpriced(monkeypatch):
+    install(monkeypatch, _charge_build(""))
+    plan = tpl.build_plan(tpl.parse(link_text()), NOW)
+    assert plan.outcome == "LINKED"
+    assert [lg.amount for lg in plan.legs if lg.kind == "cash"] == [-5.0, 5.0]
+
+
+def test_tree_charge_falls_back_when_currency_charge_not_positive(monkeypatch):
+    install(monkeypatch, _charge_build("0"))
+    plan = tpl.build_plan(tpl.parse(link_text()), NOW)
+    assert [lg.amount for lg in plan.legs if lg.kind == "cash"] == [-5.0, 5.0]
