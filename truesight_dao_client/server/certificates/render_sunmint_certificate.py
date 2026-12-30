@@ -58,17 +58,17 @@ DEFAULTS = {
     "issuing_authority": "Issuing authority  \u00b7  SunMint reforestation",
     "issuer_name": "Sophia Truesight",
     "issuer_role": "SOPHIA TRUESIGHT  \u00b7  AUTOPILOT ADMINISTRATOR, TRUESIGHT DAO",
-    "qr_caption": ["Scan \u2014 the registry QR", "for this cacao tree"],
+    "qr_caption": ["Scan \u2014 the registry QR", "for this tree"],
     "border": "certificate_border.png",
     "with_photo": True,
     "variants": {
         "personal": [
-            "is the guardian of a living cacao tree,",
+            "is the guardian of a living tree,",
             "planted in the Amazon rainforest on {date},",
             "in their name.",
         ],
         "institutional": [
-            "is the guardian of a living cacao tree,",
+            "is the guardian of a living tree,",
             "planted in the Amazon rainforest on {date} and",
             "recorded on the TrueSight DAO's public, signed ledger.",
         ],

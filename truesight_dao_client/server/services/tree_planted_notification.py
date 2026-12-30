@@ -76,7 +76,7 @@ def guardian_message(p: Planting, guardian_name: str) -> tuple[str, str]:
     body = [
         f"Dear {name}," if name else "Hello,",
         "",
-        "A cacao tree has been planted in Brazil's rainforest and you have been named its "
+        "A tree has been planted in the Amazon rainforest and you have been named its "
         f"tree guardian (QR code {p.qr_code}).",
         "",
         *_detail_lines(p),
