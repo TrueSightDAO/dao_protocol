@@ -205,6 +205,23 @@ def farm_line(lat: float | None, lon: float | None, plot_rows: list) -> str:
     return res.get("farm_display") or ""
 
 
+_GITHUB_PAGE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/(?:tree|blob|raw)/(.+)$")
+
+
+def photo_fetch_url(url: str) -> str:
+    """A github.com page URL (``/tree/``, ``/blob/``, ``/raw/``) -> its raw file URL.
+
+    CFR plantings record the photo as a github.com tree URL, which serves HTML; the
+    renderer needs the image bytes. Every other URL passes through unchanged.
+    """
+    u = str(url or "").strip()
+    m = _GITHUB_PAGE.match(u)
+    if not m:
+        return u
+    owner, repo, rest = m.groups()
+    return f"https://raw.githubusercontent.com/{owner}/{repo}/{rest.split('?')[0]}"
+
+
 def build_config(qr_code: str, awardee: str, facts: dict, row: list, plot_rows: list) -> dict:
     """The renderer config. Every key the renderer prints unconditionally is set."""
     lat = lon = None
@@ -213,7 +230,7 @@ def build_config(qr_code: str, awardee: str, facts: dict, row: list, plot_rows: 
     except ValueError:
         lat = lon = None
     photo = _cell(row, T_PHOTO)
-    photo = photo if photo.lower().startswith("http") else ""
+    photo = photo_fetch_url(photo) if photo.lower().startswith("http") else ""
     species = _cell(row, T_SPECIES)
     origin = ", ".join(b for b in (facts.get("farm_name"), facts.get("state")) if b)
     from .render_sunmint_certificate import DEFAULTS
