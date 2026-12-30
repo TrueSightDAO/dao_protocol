@@ -411,6 +411,10 @@ def issue_for_qr(qr_code: str, *, sync_always: bool = False, reissue: bool = Fal
         facts = qr_facts(sheets.get_values(MAIN_LEDGER_ID, f"'{QR_TAB}'!A:AJ") or [], qr_code)
         if facts["status"] != LINKED_STATUS:
             raise CertificateSkip(f"QR status is {facts['status']!r}, not {LINKED_STATUS}")
+        if is_pledge(facts["currency"]):
+            # e.g. Butterfly Effect Club: the program issues its own certificate in its own
+            # format (lineage-credentials); a SunMint certificate must not stand beside it.
+            raise CertificateSkip("tree-planting pledge QR; its program issues its own certificate")
         awardee = facts["guardian_name"]
         if not awardee:
             raise CertificateSkip("no guardian name yet; issued when one is set")
