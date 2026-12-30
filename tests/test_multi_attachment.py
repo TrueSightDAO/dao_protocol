@@ -58,7 +58,7 @@ def test_submit_single_path_emits_one_part(monkeypatch, tmp_path):
     f.write_bytes(b"AAA")
     c, cap = _client(monkeypatch)
     c.submit("ASSET RECEIPT EVENT", {"x": "y"}, attached_file_path=str(f))
-    atts = cap["files"]["attachment"]
+    atts = [v for k, v in cap["files"] if k == "attachment"]
     assert isinstance(atts, list) and len(atts) == 1
     assert atts[0] == ("a.pdf", b"AAA")
 
@@ -70,10 +70,32 @@ def test_submit_list_emits_ordered_parts(monkeypatch, tmp_path):
     f2.write_bytes(b"TWO")
     c, cap = _client(monkeypatch)
     c.submit("ASSET RECEIPT EVENT", {"x": "y"}, attached_file_path=[str(f1), str(f2)])
-    atts = cap["files"]["attachment"]
+    atts = [v for k, v in cap["files"] if k == "attachment"]
     # order is the contract: part k binds to the k-th destination URL
     assert [name for name, _ in atts] == ["pix.jpg", "fbn.jpg"]
     assert [data for _, data in atts] == [b"ONE", b"TWO"]
+
+
+def test_submit_files_encode_as_real_multipart(monkeypatch, tmp_path):
+    """The parts must survive requests' own encoder (a stubbed post hid a crash)."""
+    import requests
+
+    f1 = tmp_path / "pix.jpg"
+    f2 = tmp_path / "fbn.jpg"
+    f1.write_bytes(b"ONE")
+    f2.write_bytes(b"TWO")
+    c, cap = _client(monkeypatch)
+    c.submit("ASSET RECEIPT EVENT", {"x": "y"}, attached_file_path=[str(f1), str(f2)])
+    body = requests.Request("POST", "http://test", files=cap["files"]).prepare().body
+    assert body.count(b'name="attachment"') == 2
+    assert body.index(b'filename="pix.jpg"') < body.index(b'filename="fbn.jpg"')
+    assert b'name="text"' in body and b"SIGNED TEXT" in body
+
+
+def test_submit_without_attachment_sends_text_only(monkeypatch):
+    c, cap = _client(monkeypatch)
+    c.submit("ASSET RECEIPT EVENT", {"x": "y"})
+    assert cap["files"] == [("text", (None, "SIGNED TEXT"))]
 
 
 def test_submit_missing_file_raises(monkeypatch, tmp_path):
