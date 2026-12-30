@@ -567,3 +567,39 @@ def test_headers_need_the_pat(monkeypatch):
         tc._headers()
     S.github_pat = " tok "
     assert tc._headers()["Authorization"] == "Bearer tok"
+
+
+# --- photo URL (CFR plantings record github.com tree URLs) ----------------------------
+
+
+@pytest.mark.parametrize(
+    "given,expected",
+    [
+        (
+            "https://github.com/TrueSightDAO/sunmint/tree/main/images/a.jpg",
+            "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/a.jpg",
+        ),
+        (
+            "https://github.com/TrueSightDAO/sunmint/blob/main/images/a.jpg?raw=true",
+            "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/a.jpg",
+        ),
+        (
+            "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/a.jpg",
+            "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/a.jpg",
+        ),
+        ("https://example.com/p.jpg", "https://example.com/p.jpg"),
+    ],
+)
+def test_photo_fetch_url(given, expected):
+    assert tc.photo_fetch_url(given) == expected
+
+
+def test_build_config_uses_the_raw_photo_url():
+    row = [""] * 14
+    row[8] = "https://github.com/TrueSightDAO/sunmint/tree/main/images/a.jpg"
+    cfg = tc.build_config("pk-x", "A B", {}, row, [])
+    assert (
+        cfg["photo_url"]
+        == "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/a.jpg"
+    )
+    assert cfg["with_photo"] is True
