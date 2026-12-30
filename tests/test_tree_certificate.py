@@ -603,3 +603,28 @@ def test_build_config_uses_the_raw_photo_url():
         == "https://raw.githubusercontent.com/TrueSightDAO/sunmint/main/images/a.jpg"
     )
     assert cfg["with_photo"] is True
+
+
+def test_pledge_qr_certificate_has_no_cacao_batch_line():
+    row = [""] * 14
+    facts = {
+        "farm_name": "ERA Butterfly Effect Club",
+        "state": "",
+        "currency": "Butterfly Effect Club Tree Planting Pledge - QR Code",
+    }
+    assert tc.build_config("pk-x", "A B", facts, row, [])["batch_line"] == ""
+    bar = {**facts, "farm_name": "Fazenda X", "state": "Bahia", "currency": "Tree Bar 81%"}
+    assert tc.build_config("pk-x", "A B", bar, row, [])["batch_line"] == (
+        "Linked cacao batch: Fazenda X, Bahia"
+    )
+
+
+def test_pledge_qr_gets_no_sunmint_certificate_but_still_syncs(world):
+    s, gh, rendered = world
+    row = s.tabs[tc.QR_TAB][1]
+    row.extend([""] * (9 - len(row)))
+    row[8] = "Butterfly Effect Club Tree Planting Pledge - QR Code"
+    out = tc.issue_for_qr(QR, sync_always=True)
+    assert out["status"] == "skipped" and "pledge" in out["reason"]
+    assert out["synced"] is True
+    assert gh.puts == [] and rendered == []
