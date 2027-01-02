@@ -10,8 +10,15 @@ one. Once a day this job:
   Instagram row whose URL is an @agroverse.shop post (matched on the post's shortcode), and
 * appends a row for every @agroverse.shop post not listed yet.
 
+It then does the same for each account in ``instagram_tracked_accounts`` (Gary's @garyjob,
+2027-01-02) from the public ``business_discovery`` read: views (Reels), likes and comments
+only, since reach, saves and watch time need that account's own token. Its new rows say
+``Instagram (@<account>)`` in ``platform``; a post already listed under any ``Instagram…``
+label gets its O:X refreshed. A post this run already wrote for @agroverse.shop (a collab)
+is not written twice.
+
 Human-owned columns (A:N: title, master asset, notes, ...) of existing rows are never
-written. TikTok rows and Instagram rows from other accounts are left alone. The tab holds
+written. TikTok rows and posts of untracked accounts are left alone. The tab holds
 the latest numbers; history lives in Meta (and in the sheet's version history).
 
 Run daily by ``deploy/truesight-dao-instagram-metrics.timer`` (console script
@@ -130,11 +137,38 @@ def stat_values(media: dict, insights: dict, snapshot: str) -> list:
     ]
 
 
-def new_row(media: dict, stats: list) -> list:
+def public_stat_values(media: dict, snapshot: str) -> list:
+    """O:X for a post read through business_discovery (public counts only)."""
+    v = media.get("view_count")
+    return [
+        "" if v is None else v,
+        snapshot,
+        "",
+        media.get("like_count", ""),
+        media.get("comments_count", ""),
+        "",
+        "",
+        "",
+        "",
+        str(media.get("id") or ""),
+    ]
+
+
+def tracked_accounts() -> list[str]:
+    raw = get_settings().instagram_tracked_accounts or ""
+    return [a.strip().lstrip("@") for a in raw.split(",") if a.strip()]
+
+
+def new_row(
+    media: dict,
+    stats: list,
+    platform: str = "Instagram",
+    note: str = "Added by Edgar from @agroverse.shop (KAN-361)",
+) -> list:
     caption = media.get("caption") or ""
     return [
         (media.get("timestamp") or "")[:10],
-        "Instagram",
+        platform,
         content_type(media),
         media.get("permalink") or "",
         "PUBLISHED",
@@ -146,7 +180,7 @@ def new_row(media: dict, stats: list) -> list:
         "",
         "",
         "",
-        "Added by Edgar from @agroverse.shop (KAN-361)",
+        note,
         *stats,
     ]
 
@@ -212,7 +246,13 @@ def _append_raw(rows: list[list]) -> None:
 def run(now: float | None = None) -> dict:
     now = time.time() if now is None else now
     snapshot = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
-    result = {"updated": 0, "added": 0, "insight_errors": 0, "skipped": ""}
+    result = {
+        "updated": 0,
+        "added": 0,
+        "insight_errors": 0,
+        "skipped": "",
+        "tracked": {},
+    }
     try:
         media = instagram.list_media()
     except instagram.NotConfigured as e:
@@ -223,13 +263,17 @@ def run(now: float | None = None) -> dict:
     rows = sheets.get_values(SHEET_ID, f"{prefix}!A:{LAST_COL}", key_path=key_path())
     rows = ensure_columns(rows)
     listed: dict[str, int] = {}
+    any_ig: dict[str, int] = {}  # shortcode -> row, any "Instagram…" platform label
     for i, r in enumerate(rows[1:], start=2):
-        platform = r[COL_PLATFORM] if len(r) > COL_PLATFORM else ""
+        platform = str(r[COL_PLATFORM] if len(r) > COL_PLATFORM else "").strip().lower()
         url = r[COL_URL] if len(r) > COL_URL else ""
         code = shortcode(url)
-        if code and str(platform).strip().lower() == "instagram":
+        if code and platform == "instagram":
             listed.setdefault(code, i)
+        if code and platform.startswith("instagram"):
+            any_ig.setdefault(code, i)
     updates, appends = [], []
+    done: set[str] = set()  # this run's @agroverse.shop posts: never double-written below
     for m in sorted(media, key=lambda x: x.get("timestamp") or ""):
         try:
             insights = instagram.media_insights(m)
@@ -239,6 +283,7 @@ def run(now: float | None = None) -> dict:
             result["insight_errors"] += 1
         stats = stat_values(m, insights, snapshot)
         code = m.get("shortcode") or shortcode(m.get("permalink") or "")
+        done.add(code)
         if code in listed:
             r = listed[code]
             updates.append(
@@ -247,6 +292,38 @@ def run(now: float | None = None) -> dict:
         else:
             appends.append(new_row(m, stats))
             listed[code] = -1
+    limit = get_settings().instagram_tracked_media_limit
+    for account in tracked_accounts():
+        counts = {"updated": 0, "added": 0, "error": ""}
+        result["tracked"][account] = counts
+        try:
+            posts = instagram.list_discovered_media(account, limit=limit)
+        except instagram.InstagramError as e:
+            counts["error"] = str(e)
+            logger.warning("instagram metrics @%s: %s", account, e)
+            continue
+        for m in sorted(posts, key=lambda x: x.get("timestamp") or ""):
+            code = shortcode(m.get("permalink") or "")
+            if not code or code in done:
+                continue
+            done.add(code)
+            stats = public_stat_values(m, snapshot)
+            r = any_ig.get(code)
+            if r:
+                updates.append(
+                    {"range": f"{prefix}!{FIRST_STAT_COL}{r}:{LAST_COL}{r}", "values": [stats]}
+                )
+                counts["updated"] += 1
+            else:
+                appends.append(
+                    new_row(
+                        m,
+                        stats,
+                        platform=f"Instagram (@{account})",
+                        note=f"Added by Edgar from @{account} public stats (business_discovery)",
+                    )
+                )
+                counts["added"] += 1
     if updates:
         _write_raw(updates)
         result["updated"] = len(updates)
