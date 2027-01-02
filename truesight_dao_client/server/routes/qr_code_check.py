@@ -5,7 +5,7 @@ GET /qr-code-check?qr_code=…[&session_id=…][&format=json]
   - ?session_id present  → reconcile a returned Stripe Checkout (verify paid + qr match → mark SOLD
     + append QR Code Sales) then redirect to landing
   - status MINTED        → create a Stripe Checkout session, redirect to it
-  - status ASSIGNED_TO_TREE → redirect to the DAO provenance page (truesight.me/qr/?id=…)
+  - status ASSIGNED_TO_TREE → redirect to the tree on the SunMint plot map (truesight.me/sunmint/plots/?qr=…)
   - otherwise (SAMPLE/GIFT/SOLD/…) → redirect to landing with UTM
 GET /link-email?qr_code=…&email=…  → write the buyer email onto the QR row (col L)
 
@@ -31,11 +31,13 @@ router = APIRouter()
 logger = logging.getLogger("dao_protocol.qr_code_check")
 SAMPLE_GIFT_STATUSES = {"SAMPLE", "GIFT"}
 
-# A bag QR already linked to a planted tree resolves to the DAO's own provenance
-# page rather than the shop's shipment page: scanning a tree-assigned bag is a
-# lineage lookup, not a purchase. ``truesight.me/qr/?id=<qr_code>`` renders the
-# lineage-assets manifest directly (lineage, event history, certificate).
-PROVENANCE_URL = "https://truesight.me/qr/"
+# A bag QR already linked to a planted tree resolves to the DAO's own pages rather
+# than the shop's shipment page: scanning a tree-assigned bag is a lineage lookup,
+# not a purchase. Gary 2027-01-02: it opens the tree on the SunMint plot map
+# (``truesight.me/sunmint/plots/?qr=<qr_code>``: the tree's photo and guardian next
+# to its plot), whose tree popup links on to the provenance page
+# (``truesight.me/qr/?id=``, with the certificate).
+PROVENANCE_URL = "https://truesight.me/sunmint/plots/"
 ASSIGNED_TO_TREE_STATUS = "ASSIGNED_TO_TREE"
 
 
@@ -78,9 +80,9 @@ def _strip_www(dest: str) -> str:
 
 
 def _redirect_to_provenance(qr_code: str) -> RedirectResponse:
-    """ASSIGNED_TO_TREE scan -> DAO provenance page (lineage lookup, not a purchase)."""
+    """ASSIGNED_TO_TREE scan -> the tree on the SunMint plot map (lineage lookup, not a purchase)."""
     return RedirectResponse(
-        PROVENANCE_URL + "?" + urllib.parse.urlencode({"id": qr_code}),
+        PROVENANCE_URL + "?" + urllib.parse.urlencode({"qr": qr_code}),
         status_code=302,
     )
 
