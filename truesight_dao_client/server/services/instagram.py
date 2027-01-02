@@ -158,6 +158,35 @@ def list_media(limit: int | None = None) -> list[dict]:
         data = _check(requests.get(nxt, timeout=TIMEOUT_S), "GET media (next page)")
 
 
+DISCOVERY_MEDIA_FIELDS = (
+    "id,caption,media_type,media_product_type,permalink,timestamp,"
+    "like_count,comments_count,view_count"
+)
+
+
+def list_discovered_media(username: str, limit: int = 100) -> list[dict]:
+    """Public posts of another professional account (``business_discovery``), newest first."""
+    out: list[dict] = []
+    after = ""
+    while len(out) < limit:
+        page = min(50, limit - len(out))
+        edge = f"media.limit({page})" + (f".after({after})" if after else "")
+        data = get(
+            f"/{ig_user_id()}",
+            {
+                "fields": f"business_discovery.username({username}){{{edge}{{{DISCOVERY_MEDIA_FIELDS}}}}}"
+            },
+        )
+        media = ((data.get("business_discovery") or {}).get("media")) or {}
+        rows = media.get("data") or []
+        out += rows
+        paging = media.get("paging") or {}
+        after = (paging.get("cursors") or {}).get("after") or ""
+        if not rows or not after or not paging.get("next", True):
+            break
+    return out[:limit]
+
+
 def media_insights(media: dict) -> dict:
     """``{metric: value}`` for one post; tries the richest metric set the post accepts."""
     sets = [METRICS_FEED, METRICS_MIN]

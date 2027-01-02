@@ -748,3 +748,57 @@ def test_publish_reel_facebook_description_has_links(token, monkeypatch):
     )
     finish = [c[2] for c in fake.calls if c[1].endswith(f"/{PAGE}/video_reels")][1]
     assert finish["description"] == "hi\n\nCacao A: https://shop/a"
+
+
+def test_list_discovered_media_pages_with_cursor(monkeypatch):
+    calls = []
+    pages = [
+        {
+            "business_discovery": {
+                "media": {
+                    "data": [{"id": "1"}, {"id": "2"}],
+                    "paging": {"cursors": {"after": "C1"}},
+                }
+            }
+        },
+        {
+            "business_discovery": {
+                "media": {"data": [{"id": "3"}], "paging": {"cursors": {"after": "C2"}}}
+            }
+        },
+        {"business_discovery": {"media": {"data": []}}},
+    ]
+
+    def fake_get(path, params=None):
+        calls.append(params["fields"])
+        return pages[len(calls) - 1]
+
+    monkeypatch.setattr(ig, "get", fake_get)
+    monkeypatch.setattr(ig, "ig_user_id", lambda: "IG")
+    out = ig.list_discovered_media("garyjob", limit=120)
+    assert [m["id"] for m in out] == ["1", "2", "3"]
+    assert calls[0].startswith("business_discovery.username(garyjob){media.limit(50){")
+    assert "view_count" in calls[0]
+    assert "media.limit(50).after(C1){" in calls[1]
+
+
+def test_list_discovered_media_stops_at_limit_and_without_cursor(monkeypatch):
+    page = {
+        "business_discovery": {
+            "media": {
+                "data": [{"id": str(i)} for i in range(3)],
+                "paging": {"cursors": {"after": "C"}},
+            }
+        }
+    }
+    seen = []
+    monkeypatch.setattr(ig, "get", lambda path, params=None: seen.append(params) or page)
+    monkeypatch.setattr(ig, "ig_user_id", lambda: "IG")
+    assert len(ig.list_discovered_media("x", limit=2)) == 2
+    assert "media.limit(2){" in seen[0]["fields"]
+    seen.clear()
+    nocursor = {"business_discovery": {"media": {"data": [{"id": "1"}]}}}
+    monkeypatch.setattr(ig, "get", lambda path, params=None: seen.append(1) or nocursor)
+    assert len(ig.list_discovered_media("x", limit=10)) == 1 and len(seen) == 1
+    monkeypatch.setattr(ig, "get", lambda path, params=None: {})
+    assert ig.list_discovered_media("x") == []

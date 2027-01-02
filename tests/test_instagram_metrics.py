@@ -141,6 +141,11 @@ class FakeSpreadsheets:
         return Values()
 
 
+@pytest.fixture(autouse=True)
+def no_tracked_by_default(monkeypatch):
+    monkeypatch.setattr(instagram, "list_discovered_media", lambda u, limit=100: [])
+
+
 @pytest.fixture
 def sheet(monkeypatch):
     fake = FakeSpreadsheets()
@@ -173,7 +178,13 @@ def test_run_updates_listed_and_appends_new(sheet, monkeypatch):
     monkeypatch.setattr(instagram, "list_media", lambda limit=None: posts)
     monkeypatch.setattr(instagram, "media_insights", lambda m: {"views": int(m["id"]) * 10})
     out = im.run(now=NOW)
-    assert out == {"updated": 1, "added": 1, "insight_errors": 0, "skipped": ""}
+    assert out == {
+        "updated": 1,
+        "added": 1,
+        "insight_errors": 0,
+        "skipped": "",
+        "tracked": {"garyjob": {"updated": 0, "added": 0, "error": ""}},
+    }
     # widened 18 -> 24 columns and wrote the full header
     assert sheet.requests[0]["appendDimension"]["length"] == 6
     header = next(u for u in sheet.raw_updates if u["range"].endswith("A1:X1"))
@@ -247,3 +258,88 @@ def test_service_uses_content_sa(monkeypatch):
 
     monkeypatch.setattr(im.sheets, "sheets_service", lambda key: seen.append(key) or Svc())
     assert im._service() == "S" and seen == [im.key_path()]
+
+
+def public(mid, code, product="REELS", views=1440, ts="2027-01-01T04:59:24+0000"):
+    m = {
+        "id": mid,
+        "permalink": f"https://www.instagram.com/reel/{code}/",
+        "media_product_type": product,
+        "media_type": "VIDEO" if product == "REELS" else "IMAGE",
+        "timestamp": ts,
+        "caption": "Bean to bar #cacao",
+        "like_count": 11,
+        "comments_count": 2,
+    }
+    if views is not None:
+        m["view_count"] = views
+    return m
+
+
+def test_public_stat_values():
+    assert im.public_stat_values(public("9", "R"), "2027-01-02") == [
+        1440,
+        "2027-01-02",
+        "",
+        11,
+        2,
+        "",
+        "",
+        "",
+        "",
+        "9",
+    ]
+    assert im.public_stat_values(public("9", "R", views=None), "d")[0] == ""
+
+
+def test_tracked_accounts(monkeypatch):
+    monkeypatch.setattr(im.get_settings(), "instagram_tracked_accounts", " @garyjob, ,x ")
+    assert im.tracked_accounts() == ["garyjob", "x"]
+    monkeypatch.setattr(im.get_settings(), "instagram_tracked_accounts", "")
+    assert im.tracked_accounts() == []
+
+
+def test_run_tracked_account(sheet, monkeypatch):
+    sheet.state["rows"] = [
+        im.HEADERS,
+        ["2026-12-01", "Instagram", "reel", "https://www.instagram.com/reel/GARY/"],
+        ["2026-12-02", "Instagram (@garyjob)", "Reel", "https://www.instagram.com/reel/OLD/"],
+    ]
+    monkeypatch.setattr(im.get_settings(), "instagram_tracked_accounts", "garyjob")
+    monkeypatch.setattr(instagram, "list_media", lambda limit=None: [media("1", "COLLAB")])
+    monkeypatch.setattr(instagram, "media_insights", lambda m: {"views": 5})
+    seen = []
+    posts = [
+        public("2", "GARY"),  # listed manually as "Instagram": refreshed
+        public("3", "OLD"),  # listed under the account label: refreshed
+        public("4", "NEW", product="FEED", views=None),  # appended
+        public("5", "COLLAB"),  # already written for @agroverse.shop this run
+        {"id": "6"},  # no permalink: skipped
+    ]
+    monkeypatch.setattr(
+        instagram, "list_discovered_media", lambda u, limit=100: seen.append((u, limit)) or posts
+    )
+    out = im.run(now=NOW)
+    assert seen == [("garyjob", 100)]
+    assert out["tracked"] == {"garyjob": {"updated": 2, "added": 1, "error": ""}}
+    ranges = {u["range"].split("!")[1]: u["values"][0] for u in sheet.raw_updates}
+    assert ranges["O2:X2"][:5] == [1440, "2026-12-28", "", 11, 2]
+    assert ranges["O3:X3"][-1] == "3"
+    new = [r for r in sheet.appended if r[1] == "Instagram (@garyjob)"]
+    assert len(new) == 1 and new[0][2] == "Image" and new[0][14] == ""
+    assert "public stats" in new[0][13]
+    assert sum(1 for r in sheet.appended if "COLLAB" in r[3]) == 1
+
+
+def test_run_tracked_account_error(sheet, monkeypatch):
+    sheet.state["rows"] = [im.HEADERS]
+    monkeypatch.setattr(im.get_settings(), "instagram_tracked_accounts", "garyjob")
+    monkeypatch.setattr(instagram, "list_media", lambda limit=None: [])
+
+    def boom(u, limit=100):
+        raise instagram.InstagramError("not a business account")
+
+    monkeypatch.setattr(instagram, "list_discovered_media", boom)
+    out = im.run(now=NOW)
+    assert out["tracked"]["garyjob"]["error"] == "not a business account"
+    assert sheet.appended == []

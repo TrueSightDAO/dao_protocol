@@ -223,6 +223,10 @@ class Settings(BaseSettings):
     instagram_graph_version: str = "v23.0"
     # Added as Collaborator on every post unless the caller opts out (KAN-361 goal).
     instagram_default_collaborators: str = "garyjob"
+    # Other professional IG accounts whose public stats the daily metrics job also tracks
+    # (business_discovery: views on Reels, likes, comments; no reach/saves/watch time).
+    instagram_tracked_accounts: str = "garyjob"
+    instagram_tracked_media_limit: int = 100
     # A local --video-file is staged here and handed to Meta as a video_url served by this
     # API (/instagram/staged/<token>.mp4). Meta's resumable upload rejects Reels longer than
     # about 30 s ("ProcessingFailedError", found 2026-12-29), so local files never use it.
