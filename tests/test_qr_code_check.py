@@ -154,18 +154,18 @@ def test_session_already_recorded_is_400(monkeypatch):
 
 
 def test_assigned_to_tree_redirects_to_provenance(monkeypatch):
-    """ASSIGNED_TO_TREE scan -> truesight.me/qr/?id=<qr_code>, not the shop page."""
+    """ASSIGNED_TO_TREE scan -> the tree on truesight.me/sunmint/plots/?qr=<qr_code>, not the shop page."""
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: _ASSIGNED)
     r = client.get("/qr-code-check?qr_code=QR1")
     assert r.status_code == 302, r.text
-    assert r.headers["location"] == "https://truesight.me/qr/?id=QR1"
+    assert r.headers["location"] == "https://truesight.me/sunmint/plots/?qr=QR1"
 
 
 def test_assigned_to_tree_case_insensitive(monkeypatch):
     monkeypatch.setattr(qr_code_lookup, "lookup", lambda c: {**_ASSIGNED, "status": "assigned_to_tree"})
     r = client.get("/qr-code-check?qr_code=QR1")
     assert r.status_code == 302
-    assert r.headers["location"] == "https://truesight.me/qr/?id=QR1"
+    assert r.headers["location"] == "https://truesight.me/sunmint/plots/?qr=QR1"
 
 
 def test_assigned_to_tree_beats_www_landing(monkeypatch):
